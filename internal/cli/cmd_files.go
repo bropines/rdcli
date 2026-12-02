@@ -40,7 +40,8 @@ func openFiles(ctx context.Context, t *target, showHidden bool) (*files.Client, 
 			s.Close("")
 			return nil, nil, errors.New("no user is logged on at the remote device; log on there first")
 		}
-		kctx, cancel := context.WithCancel(ctx)
+		// The session outlives ctx when it is kept (rdcli mcp).
+		kctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 		go s.KeepAlive(kctx, 20*time.Second)
 		c := files.New(s, t.flags.debugf)
 		probe := 4 * time.Second

@@ -162,6 +162,98 @@ Remote paths use the device's own syntax (`C:\Users\me` on Windows); a
 relative path starts at the remote user's home. The device needs the file
 transfer permission.
 
+## MCP server for AI agents
+
+`rdcli mcp` is a [Model Context Protocol](https://modelcontextprotocol.io)
+server on stdio: an AI agent (Claude Code, Claude Desktop, any MCP client)
+lists devices, reads files, and, where you allow it, runs commands, writes
+files and forwards ports. Nothing is allowed until you name the devices:
+
+```sh
+rdcli mcp --allow office                        # office: read only
+rdcli mcp --allow office=exec,write --allow 123456789
+rdcli mcp --allow '*'                           # every device, read only
+```
+
+`--allow DEVICE[=CAP,...]` takes an ID, an alias from the config, or `*`;
+several devices fit in one option separated by `;`. Every allowed device may
+**read** (list folders, read files, device info). On top of that:
+
+| capability | tools |
+|---|---|
+| `exec` | `exec`: run a command, get its output and exit code |
+| `write` | `write_file`, `mkdir` (and `upload`, see `--local-root`) |
+| `forward` | `forward_open`, `forward_list`, `forward_close` |
+| `all` | all of them |
+
+Always there: `servers`, `devices`, `device_info`, `list_dir`, `read_file`.
+Tools of a capability that no device has are not offered at all; a call on a
+device without the capability is refused with the `--allow` that would permit
+it.
+
+### Claude Code
+
+```sh
+claude mcp add rdcli -- rdcli mcp --allow office=exec --allow 123456789
+claude mcp add --scope user rdcli -- rdcli mcp --allow office   # for all your projects
+```
+
+Arguments after `--` go to rdcli. Check with `claude mcp list`, or `/mcp`
+inside Claude Code.
+
+### Claude Desktop
+
+Settings > Developer > Edit Config opens `claude_desktop_config.json`:
+
+```json
+{
+  "mcpServers": {
+    "rdcli": {
+      "command": "C:\\Tools\\rdcli.exe",
+      "args": ["mcp", "--allow", "office=exec", "--allow", "123456789"]
+    }
+  }
+}
+```
+
+Use the full path of the binary (`/usr/local/bin/rdcli` on macOS/Linux) and
+restart Claude Desktop. rdcli's log (every tool call: tool, device, path or
+command) goes to stderr, which Claude Desktop keeps in its MCP logs.
+
+### Passwords and safety
+
+- **The agent never sees or sends a password.** No tool takes one and none
+  returns one; rdcli asks for nothing (it has no terminal). It logs in with a
+  password remembered earlier (`rdcli ls office: --remember` once, by you),
+  the address book, or `RDCLI_PASSWORD` in the server's environment
+  (`claude mcp add --env RDCLI_PASSWORD=... rdcli -- ...`; it then serves every device, and
+  the client's config file holds it in the clear). `--approval` makes every
+  login wait for a click at the device.
+- **Everything read from a device is data**: command output, file contents
+  and names come from the device and may try to instruct the agent. Escape
+  sequences and control characters are removed before the agent sees them.
+- **Limits** (flags): `--max-output 256K` per command (the start and the end
+  are kept), `--exec-timeout 60s` (a call may ask for up to
+  `--max-exec-timeout 10m`), `--max-read 1M` per `read_file`, `--max-write 10M`
+  per `write_file`, `--max-forwards 8`.
+- `write_file` refuses to replace an existing file unless the call sets
+  `overwrite`.
+- **Forwards** listen on 127.0.0.1 only and need multiplexed forwarding
+  (RustDesk 1.5+); the unencrypted legacy mode is refused unless
+  `--allow-legacy-forward`.
+- **Local files**: `download` and `upload` exist only with
+  `--local-root DIR`, and only reach files inside that folder (links out of it
+  are refused); `--max-transfer 1G` bounds one copy.
+
+Sessions are kept between calls (one terminal session and one file session
+per device, closed after `--idle 5m` unused), so the second call on a device
+does not log in again. Each `exec` runs in a new shell on that session: `cd`
+and variables do not carry over.
+
+On Windows devices `exec` types the command into PowerShell or cmd and
+returns the terminal screen (prompt and echo included), with `exit_code`
+null: RustDesk does not report the exit status there.
+
 ## Passwords
 
 rdcli looks for the device password in this order:

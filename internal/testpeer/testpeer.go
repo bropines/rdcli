@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -42,6 +43,10 @@ type Options struct {
 	TwoFA        string // the peer asks for this 2FA code after the password
 	Platform     string
 	SameLAN      bool // hbbs answers with the peer's LAN address (one public IP)
+	// Home and Files set up the device's file system (POSIX paths; Files
+	// maps paths to contents). Home defaults to /home/alice.
+	Home  string
+	Files map[string]string
 }
 
 // Server is the fake hbbs + hbbr + peer.
@@ -67,6 +72,10 @@ type Server struct {
 	KxVersions []uint32
 	// ServerKxVersions records the picked hbbs key exchange versions.
 	ServerKxVersions []uint32
+	// FS is the device's file system.
+	FS *FS
+	// Commands records the commands run by wrapped one-shot shells.
+	Commands []string
 }
 
 // Start runs the fake server on loopback.
@@ -77,10 +86,13 @@ func Start(t testing.TB, o Options) *Server {
 	if o.Platform == "" {
 		o.Platform = "Linux"
 	}
+	if o.Home == "" {
+		o.Home = "/home/alice"
+	}
 	pub, sk, _ := ed25519.GenerateKey(rand.Reader)
 	ppub, psk, _ := ed25519.GenerateKey(rand.Reader)
 	s := &Server{t: t, o: o, Key: base64.StdEncoding.EncodeToString(pub), sk: sk, peerPK: ppub, peerSK: psk,
-		waiting: map[string]net.Conn{}, pairs: map[string]chan net.Conn{}}
+		waiting: map[string]net.Conn{}, pairs: map[string]chan net.Conn{}, FS: newFS(o.Home, o.Files)}
 	var err error
 	if s.hbbs, err = net.Listen("tcp", "127.0.0.1:0"); err != nil {
 		t.Fatal(err)
@@ -431,6 +443,8 @@ func (s *Server) runPeer(uuid string, ct pb.ConnType) {
 	switch {
 	case ct == pb.ConnType_TERMINAL:
 		s.serveTerminal(p)
+	case ct == pb.ConnType_FILE_TRANSFER:
+		s.serveFiles(p)
 	case ct == pb.ConnType_PORT_FORWARD:
 		pf := lr.GetPortForward()
 		if pf == nil {
@@ -445,10 +459,19 @@ func (s *Server) runPeer(uuid string, ct pb.ConnType) {
 	}
 }
 
-// serveTerminal: a "shell" that echoes input upper-cased and exits with
-// code 3 on "exit\n".
+// serveTerminal: a "shell" per terminal id that echoes input upper-cased
+// and exits with code 3 on "exit". A command wrapped by rdcli (shell -c,
+// rdcli mcp) is run by fakeCommand. Lines end with LF or CR.
 func (s *Server) serveTerminal(p *pconn) {
-	var line strings.Builder
+	type shell struct {
+		line strings.Builder
+		b64  strings.Builder
+	}
+	shells := map[int32]*shell{}
+	closed := func(id int32, code int32) {
+		delete(shells, id)
+		p.send(&pb.Message{Union: &pb.Message_TerminalResponse{TerminalResponse: &pb.TerminalResponse{Union: &pb.TerminalResponse_Closed{Closed: &pb.TerminalClosed{TerminalId: id, ExitCode: code}}}}})
+	}
 	for {
 		m, err := p.recv()
 		if err != nil {
@@ -463,6 +486,7 @@ func (s *Server) serveTerminal(p *pconn) {
 		}
 		switch u := a.Union.(type) {
 		case *pb.TerminalAction_Open:
+			shells[u.Open.TerminalId] = &shell{}
 			p.send(&pb.Message{Union: &pb.Message_TerminalResponse{TerminalResponse: &pb.TerminalResponse{Union: &pb.TerminalResponse_Opened{Opened: &pb.TerminalOpened{
 				TerminalId: u.Open.TerminalId, Success: true, ServiceId: "svc-1",
 			}}}}})
@@ -470,22 +494,85 @@ func (s *Server) serveTerminal(p *pconn) {
 		case *pb.TerminalAction_Resize:
 			p.send(termData(u.Resize.TerminalId, []byte(fmt.Sprintf("resized %dx%d\r\n", u.Resize.Cols, u.Resize.Rows))))
 		case *pb.TerminalAction_Data:
+			id := u.Data.TerminalId
+			sh := shells[id]
+			if sh == nil {
+				continue
+			}
+			p.send(termData(id, []byte(strings.ToUpper(string(u.Data.Data)))))
 			for _, c := range string(u.Data.Data) {
-				line.WriteRune(c)
-				if c == '\n' {
-					if strings.TrimSpace(line.String()) == "exit" {
-						p.send(&pb.Message{Union: &pb.Message_TerminalResponse{TerminalResponse: &pb.TerminalResponse{Union: &pb.TerminalResponse_Closed{Closed: &pb.TerminalClosed{TerminalId: u.Data.TerminalId, ExitCode: 3}}}}})
-						return
+				if c != '\n' && c != '\r' {
+					sh.line.WriteRune(c)
+					continue
+				}
+				line := strings.TrimSpace(sh.line.String())
+				sh.line.Reset()
+				switch {
+				case line == "exit":
+					closed(id, 3)
+				case strings.HasPrefix(line, "__rdcli_b="):
+					sh.b64.WriteString(strings.TrimPrefix(strings.TrimPrefix(line, "__rdcli_b="), "${__rdcli_b}"))
+				case strings.HasPrefix(line, "eval ") && sh.b64.Len() > 0:
+					script, _ := base64.StdEncoding.DecodeString(sh.b64.String())
+					sh.b64.Reset()
+					cmd, ok := unwrapCommand(string(script))
+					if !ok {
+						continue
 					}
-					line.Reset()
+					s.mu.Lock()
+					s.Commands = append(s.Commands, cmd)
+					s.mu.Unlock()
+					out, code, hang := fakeCommand(cmd)
+					if hang {
+						continue
+					}
+					out = strings.ReplaceAll(out, "\n", "\r\n")
+					p.send(termData(id, []byte("\x1eRDCLI:B\x1e\r\n"+out+fmt.Sprintf("\x1eRDCLI:E%d\x1e\r\n", code))))
+					closed(id, int32(code))
+				}
+				if shells[id] == nil {
+					break
 				}
 			}
-			p.send(termData(u.Data.TerminalId, []byte(strings.ToUpper(string(u.Data.Data)))))
 		case *pb.TerminalAction_Close:
-			p.send(&pb.Message{Union: &pb.Message_TerminalResponse{TerminalResponse: &pb.TerminalResponse{Union: &pb.TerminalResponse_Closed{Closed: &pb.TerminalClosed{TerminalId: u.Close.TerminalId}}}}})
-			return
+			if shells[u.Close.TerminalId] != nil {
+				closed(u.Close.TerminalId, 0)
+			}
 		}
 	}
+}
+
+// unwrapCommand finds the command in a script made by term.WrapCommand.
+func unwrapCommand(script string) (string, bool) {
+	const pre = "(eval '"
+	i := strings.Index(script, pre)
+	j := strings.LastIndex(script, "')\n")
+	if i < 0 || j < i {
+		return "", false
+	}
+	return strings.ReplaceAll(script[i+len(pre):j], `'\''`, "'"), true
+}
+
+// fakeCommand "runs" a command: "echo X" prints X, "code N" exits with N,
+// "color" prints colored text, "big N" prints N x's, "sleep" never ends;
+// anything else is not found.
+func fakeCommand(cmd string) (out string, code int, hang bool) {
+	name, arg, _ := strings.Cut(cmd, " ")
+	switch name {
+	case "echo":
+		return arg + "\n", 0, false
+	case "code":
+		n, _ := strconv.Atoi(arg)
+		return "", n, false
+	case "color":
+		return "\x1b[31mred\x1b[0m \x1b]0;title\x07plain\n", 0, false
+	case "big":
+		n, _ := strconv.Atoi(arg)
+		return strings.Repeat("x", n) + "\n", 0, false
+	case "sleep":
+		return "", 0, true
+	}
+	return name + ": command not found\n", 127, false
 }
 
 func termData(id int32, b []byte) *pb.Message {

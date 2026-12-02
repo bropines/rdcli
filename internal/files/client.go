@@ -148,6 +148,7 @@ type listRequest struct {
 // its jobs one by one as well).
 type Client struct {
 	l       link
+	pi      *pb.PeerInfo
 	windows bool
 	version int64
 
@@ -210,6 +211,7 @@ func newClientDebug(l link, pi *pb.PeerInfo, debugf func(string, ...any)) *Clien
 	dec, _ := zstd.NewReader(nil, zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxMemory(maxBlockSize))
 	c := &Client{
 		l:           l,
+		pi:          pi,
 		windows:     strings.HasPrefix(strings.ToLower(pi.GetPlatform()), "win"),
 		version:     versionNumber(pi.GetVersion()),
 		timeout:     requestTimeout,
@@ -243,6 +245,9 @@ func (c *Client) Close() {
 	c.l.Close("")
 	<-c.readerDone
 }
+
+// PeerInfo is what the device told about itself at login.
+func (c *Client) PeerInfo() *pb.PeerInfo { return c.pi }
 
 // Windows reports whether the peer uses Windows paths ("\" and drives).
 func (c *Client) Windows() bool { return c.windows }
@@ -417,6 +422,9 @@ func (c *Client) fail(err error) {
 		close(c.dead)
 	}
 }
+
+// Done is closed when the session is gone.
+func (c *Client) Done() <-chan struct{} { return c.dead }
 
 func (c *Client) deadErr() error {
 	c.mu.Lock()

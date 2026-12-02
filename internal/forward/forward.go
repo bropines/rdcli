@@ -97,6 +97,22 @@ func (m *Mapping) Serve(ctx context.Context, local io.ReadWriteCloser) error {
 	return ErrTunnelGone
 }
 
+// Prepare logs in now rather than at the first local connection, to report
+// a refusal early. A multiplexed tunnel stays up for the connections to
+// come; legacy reports that the device has no multiplexing (each local
+// connection will log in by itself, unencrypted after the login).
+func (m *Mapping) Prepare(ctx context.Context) (legacy bool, err error) {
+	t, s, err := m.channel(ctx)
+	if err != nil {
+		return false, err
+	}
+	if t == nil {
+		s.Close("")
+		return true, nil
+	}
+	return false, nil
+}
+
 // channel returns the live tunnel, or a fresh legacy session for this one
 // connection.
 func (m *Mapping) channel(ctx context.Context) (*Tunnel, *peer.Session, error) {
@@ -252,6 +268,12 @@ func (m *Mapping) Listen(ctx context.Context, bind string) error {
 	if err != nil {
 		return err
 	}
+	return m.ServeListener(ctx, ln)
+}
+
+// ServeListener accepts on ln and serves each connection until ctx ends;
+// it closes ln.
+func (m *Mapping) ServeListener(ctx context.Context, ln net.Listener) error {
 	m.logf("forwarding %s -> %s on the device", ln.Addr(), m.Target)
 	go func() {
 		<-ctx.Done()

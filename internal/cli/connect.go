@@ -33,6 +33,8 @@ type connFlags struct {
 	myName        string
 	verbose       bool
 	quiet         bool
+	// prompter replaces the terminal prompter (rdcli mcp: no terminal).
+	prompter peer.Prompter
 }
 
 func (f *connFlags) register(fs *flag.FlagSet, allowPasswordStdin bool) {
@@ -213,9 +215,13 @@ func (t *target) myID() string {
 // connect logs in for one session kind.
 func (t *target) connect(ctx context.Context, connType pb.ConnType, login func(*pb.LoginRequest), loginCode func(string) peer.Code) (*peer.Session, error) {
 	f := t.flags
-	prompter := &term.Prompter{PeerID: t.peerID, Quiet: f.quiet}
-	if f.passwordStdin || os.Getenv("RDCLI_PASSWORD") != "" {
-		prompter.NoRetry = true
+	var prompter peer.Prompter = f.prompter
+	if prompter == nil {
+		tp := &term.Prompter{PeerID: t.peerID, Quiet: f.quiet}
+		if f.passwordStdin || os.Getenv("RDCLI_PASSWORD") != "" {
+			tp.NoRetry = true
+		}
+		prompter = tp
 	}
 	f.debugf("connecting to %s via %s", t.peerID, t.server.IDServer)
 	s, err := peer.Connect(ctx, peer.Options{

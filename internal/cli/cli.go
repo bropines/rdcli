@@ -147,6 +147,7 @@ Examples:
   rdcli forward 123456789 -L 2222:22      local port 2222 -> port 22 on the device
   ssh -o ProxyCommand="rdcli pipe 123456789 %h:%p" user@localhost
   rdcli cp report.pdf 123456789:Desktop/  copy files (rdcli cp -r for directories)
+  rdcli mcp --allow 123456789=exec        MCP server for AI agents (read-only unless =exec,write,forward)
 `)
 }
 
