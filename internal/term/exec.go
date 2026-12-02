@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -406,8 +407,18 @@ func CleanOutput(b []byte) string {
 		switch {
 		case r == 0x1b || r == 0x9b:
 			n, final := skipEscape(s[i:])
-			if final == 'H' || final == 'f' || final == 'E' || final == 'F' {
+			switch final {
+			case 'H', 'f', 'E', 'F':
 				newline()
+			case 'C':
+				// Cursor forward: Windows consoles print runs of blanks so.
+				if strings.HasPrefix(s[i:], "\x1b[") {
+					k, err := strconv.Atoi(s[i+2 : i+n-1])
+					if err != nil || k < 1 {
+						k = 1
+					}
+					out = append(out, strings.Repeat(" ", min(k, 1000))...)
+				}
 			}
 			i += n
 			continue

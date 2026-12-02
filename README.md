@@ -181,7 +181,7 @@ several devices fit in one option separated by `;`. Every allowed device may
 
 | capability | tools |
 |---|---|
-| `exec` | `exec`: run a command, get its output and exit code |
+| `exec` | `shell_open`, `shell_exec`, `shell_read`, `shell_send`, `shell_list`, `shell_close`: shell sessions; `exec`: one command in a fresh shell |
 | `write` | `write_file`, `mkdir` (and `upload`, see `--local-root`) |
 | `forward` | `forward_open`, `forward_list`, `forward_close` |
 | `all` | all of them |
@@ -190,6 +190,34 @@ Always there: `servers`, `devices`, `device_info`, `list_dir`, `read_file`.
 Tools of a capability that no device has are not offered at all; a call on a
 device without the capability is refused with the `--allow` that would permit
 it.
+
+### Shell sessions
+
+`shell_open` starts a shell on the device and keeps it, as an ssh session
+would: each `shell_exec` runs in that same shell and gets its output and exit
+code, and the working folder, variables and activated environments carry over
+to the next command. The shell is the device's own: zsh, bash or sh on macOS
+and Linux, PowerShell on Windows.
+
+- A command that runs past its time limit is not killed: the call returns
+  with `running: true` and the output so far; `shell_read` waits for the rest
+  and the exit code, `shell_send` with `"\u0003"` (Ctrl+C) interrupts it.
+  While it runs, the shell takes no other command.
+- On macOS and Linux a command's stdin is empty. An interactive program (a
+  REPL, a prompt) is started with `shell_send` (the keys as typed, `"\n"`
+  for Enter) and answered the same way; `shell_send` and `shell_read` then
+  return what the terminal shows.
+- `shell_list` shows the open sessions, `shell_close` ends one. At most
+  `--max-shells 8` are open at a time; one unused for `--shell-idle 30m` is
+  closed.
+- `exec` is for a single command: it opens a shell, runs the command, and
+  closes the shell (on Windows also in PowerShell, with the exit code).
+
+Sessions with a device are kept between calls (one terminal session for all
+its shells and `exec` calls, one file session; each closed after `--idle 5m`
+unused, the terminal one only once no shell is open), so later calls on a
+device do not log in again. Relative paths in the file tools are taken from
+the home folder of the device's user.
 
 ### Claude Code
 
@@ -244,15 +272,6 @@ command) goes to stderr, which Claude Desktop keeps in its MCP logs.
 - **Local files**: `download` and `upload` exist only with
   `--local-root DIR`, and only reach files inside that folder (links out of it
   are refused); `--max-transfer 1G` bounds one copy.
-
-Sessions are kept between calls (one terminal session and one file session
-per device, closed after `--idle 5m` unused), so the second call on a device
-does not log in again. Each `exec` runs in a new shell on that session: `cd`
-and variables do not carry over.
-
-On Windows devices `exec` types the command into PowerShell or cmd and
-returns the terminal screen (prompt and echo included), with `exit_code`
-null: RustDesk does not report the exit status there.
 
 ## Passwords
 

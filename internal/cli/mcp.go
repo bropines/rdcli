@@ -34,6 +34,8 @@ type mcpLimits struct {
 	maxExecTimeout time.Duration
 	idle           time.Duration
 	maxForwards    int
+	maxShells      int
+	shellIdle      time.Duration
 	legacyForward  bool
 	localRoot      string // "" disables download and upload
 }
@@ -92,6 +94,8 @@ func runMCP(ctx context.Context, args []string) error {
 	fs.DurationVar(&lim.maxExecTimeout, "max-exec-timeout", 10*time.Minute, "largest time limit a command may ask for")
 	fs.DurationVar(&lim.idle, "idle", 5*time.Minute, "close a device's sessions after this long unused")
 	fs.IntVar(&lim.maxForwards, "max-forwards", 8, "port forwards open at a time")
+	fs.IntVar(&lim.maxShells, "max-shells", 8, "shell sessions open at a time")
+	fs.DurationVar(&lim.shellIdle, "shell-idle", 30*time.Minute, "close a shell session after this long unused")
 	fs.BoolVar(&lim.legacyForward, "allow-legacy-forward", false, "allow forwarding to devices without multiplexing (NOT encrypted after login)")
 	fs.StringVar(&lim.localRoot, "local-root", "", "local folder that download and upload may use (default: no download/upload tools)")
 	pos, err := parseFlags(fs, args)
@@ -142,11 +146,13 @@ type mcpServer struct {
 	lim    mcpLimits
 	logw   io.Writer // the audit log: stderr
 
-	mu       sync.Mutex
-	devices  map[string]*mcpDevice
-	forwards map[string]*mcpForward
-	nextFwd  int
-	wg       sync.WaitGroup
+	mu        sync.Mutex
+	devices   map[string]*mcpDevice
+	forwards  map[string]*mcpForward
+	nextFwd   int
+	shells    map[string]*mcpShell
+	nextShell int
+	wg        sync.WaitGroup
 }
 
 func newMCPServer(ctx context.Context, cf connFlags, pol *mcpPolicy, lim mcpLimits) *mcpServer {
@@ -154,7 +160,7 @@ func newMCPServer(ctx context.Context, cf connFlags, pol *mcpPolicy, lim mcpLimi
 	cf.prompter = mcpPrompter{logf: cf.logf}
 	cf.passwordStdin = false // stdin carries the protocol
 	s := &mcpServer{ctx: ctx, cancel: cancel, cf: cf, policy: pol, lim: lim, logw: os.Stderr,
-		devices: map[string]*mcpDevice{}, forwards: map[string]*mcpForward{}}
+		devices: map[string]*mcpDevice{}, forwards: map[string]*mcpForward{}, shells: map[string]*mcpShell{}}
 	s.wg.Add(1)
 	go s.janitor()
 	return s
@@ -172,11 +178,18 @@ func (s *mcpServer) close() {
 	for _, d := range s.devices {
 		devs = append(devs, d)
 	}
+	shells := make([]*mcpShell, 0, len(s.shells))
+	for _, m := range s.shells {
+		shells = append(shells, m)
+	}
 	fwds := make([]*mcpForward, 0, len(s.forwards))
 	for _, f := range s.forwards {
 		fwds = append(fwds, f)
 	}
 	s.mu.Unlock()
+	for _, m := range shells {
+		s.dropShell(m)
+	}
 	for _, f := range fwds {
 		f.stop()
 	}
@@ -203,6 +216,7 @@ func (s *mcpServer) janitor() {
 			devs = append(devs, d)
 		}
 		s.mu.Unlock()
+		s.closeIdleShells()
 		for _, d := range devs {
 			d.closeIdle(s.lim.idle)
 		}
@@ -261,6 +275,7 @@ type mcpDevice struct {
 	termMu sync.Mutex
 	terms  *term.Terminals
 	termAt time.Time // last use
+	shells int       // open shell sessions on terms
 
 	filesMu sync.Mutex // also serializes file operations
 	files   *files.Client
@@ -334,6 +349,13 @@ func (d *mcpDevice) exec(ctx context.Context, o term.ExecOptions) (term.ExecResu
 	if err != nil {
 		return term.ExecResult{}, false, err
 	}
+	if terms.Windows() && !o.Raw {
+		// The console's screen is no output: a PowerShell session with
+		// markers gives the command's own output and its exit status.
+		if res, err := d.execInShell(ctx, o); !errors.Is(err, errNoShell) {
+			return res, true, err
+		}
+	}
 	res, err := terms.Exec(ctx, o)
 	if err != nil && !fresh && errors.Is(err, term.ErrNotRun) && ctx.Err() == nil {
 		d.srv.logf("%s: %v; reconnecting", d.id, err)
@@ -346,6 +368,25 @@ func (d *mcpDevice) exec(ctx context.Context, o term.ExecOptions) (term.ExecResu
 	d.termAt = time.Now()
 	d.termMu.Unlock()
 	return res, terms.Windows(), err
+}
+
+var errNoShell = errors.New("no shell session")
+
+// execInShell runs one command in a shell opened for it.
+func (d *mcpDevice) execInShell(ctx context.Context, o term.ExecOptions) (term.ExecResult, error) {
+	sh, err := d.openShell(ctx)
+	if err != nil {
+		if ctx.Err() != nil {
+			return term.ExecResult{}, err
+		}
+		d.srv.logf("%s: %v; typing the command as is", d.id, err)
+		return term.ExecResult{}, errNoShell
+	}
+	defer d.closeShell(sh)
+	res, err := sh.Run(ctx, o.Command)
+	out := term.ExecResult{Output: res.Output, Truncated: res.Truncated, OutputBytes: int64(len(res.Output)),
+		ExitCode: res.ExitCode, ExitKnown: !res.Running && err == nil, TimedOut: res.Running}
+	return out, err
 }
 
 // withFiles runs fn on the device's file session, opened on first use and
@@ -401,7 +442,7 @@ func isClosed(ch <-chan struct{}) bool {
 
 func (d *mcpDevice) closeIdle(idle time.Duration) {
 	if d.termMu.TryLock() {
-		if d.terms != nil && time.Since(d.termAt) > idle {
+		if d.terms != nil && d.shells == 0 && time.Since(d.termAt) > idle {
 			d.srv.logf("%s: closing the idle terminal session", d.id)
 			d.terms.Close()
 			d.terms = nil

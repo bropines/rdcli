@@ -466,6 +466,7 @@ func (s *Server) serveTerminal(p *pconn) {
 	type shell struct {
 		line strings.Builder
 		b64  strings.Builder
+		fs   fakeShell
 	}
 	shells := map[int32]*shell{}
 	closed := func(id int32, code int32) {
@@ -500,6 +501,10 @@ func (s *Server) serveTerminal(p *pconn) {
 				continue
 			}
 			p.send(termData(id, []byte(strings.ToUpper(string(u.Data.Data)))))
+			if strings.ContainsRune(string(u.Data.Data), 3) && sh.fs.pending != 0 {
+				sh.fs.pending = 0
+				p.send(termData(id, []byte("^C\r\n$ ")))
+			}
 			for _, c := range string(u.Data.Data) {
 				if c != '\n' && c != '\r' {
 					sh.line.WriteRune(c)
@@ -510,6 +515,7 @@ func (s *Server) serveTerminal(p *pconn) {
 				switch {
 				case line == "exit":
 					closed(id, 3)
+				case s.persistLine(p, id, &sh.fs, line):
 				case strings.HasPrefix(line, "__rdcli_b="):
 					sh.b64.WriteString(strings.TrimPrefix(strings.TrimPrefix(line, "__rdcli_b="), "${__rdcli_b}"))
 				case strings.HasPrefix(line, "eval ") && sh.b64.Len() > 0:

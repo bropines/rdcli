@@ -85,11 +85,27 @@ func (s *mcpServer) server() *mcp.Server {
 	addTool(srv, &mcp.Tool{Name: "read_file", Annotations: ro("Read a remote file"),
 		Description: fmt.Sprintf("Read a file on a device, up to %s. Text comes back as is, anything else as base64.", humanBytes(s.lim.maxRead))}, s.toolReadFile)
 	if s.policy.anyGrants(capExec) {
-		addTool(srv, &mcp.Tool{Name: "exec", Annotations: &mcp.ToolAnnotations{Title: "Run a command", DestructiveHint: boolPtr(true), OpenWorldHint: boolPtr(true)},
-			Description: fmt.Sprintf(`Run a shell command on a device (needs exec) and return its output (stdout and stderr together, at most %s, start and end kept) and exit code.
-POSIX devices (macOS, Linux): the command runs in the user's shell, only its own output is returned, and the exit code is real.
-Windows devices: the command is typed into the device's shell (PowerShell or cmd); the output is the terminal screen (prompt and echo included) and exit_code is null, as RustDesk does not report it.
-Each call is a new shell: cd and variables do not carry over. Interactive programs get no input. Default time limit %s.`,
+		destructive := func(title string) *mcp.ToolAnnotations {
+			return &mcp.ToolAnnotations{Title: title, DestructiveHint: boolPtr(true), OpenWorldHint: boolPtr(true)}
+		}
+		addTool(srv, &mcp.Tool{Name: "shell_open", Annotations: destructive("Open a shell"),
+			Description: `Open a shell session on a device (needs exec), kept open across calls like an ssh session: commands sent with shell_exec run in it one after another and share its state (working folder, variables, activated environments).
+The device's own shell: zsh/bash/sh on macOS and Linux, PowerShell on Windows. Returns the session id, the shell and its starting folder.`}, s.toolShellOpen)
+		addTool(srv, &mcp.Tool{Name: "shell_exec", Annotations: destructive("Run a command in a shell"),
+			Description: fmt.Sprintf(`Run a command line in an open shell session and return its output (stdout and stderr together, at most %s, start and end kept) and exit code.
+Its stdin is empty on macOS and Linux: for an interactive program (a REPL, a prompt), type the command line with shell_send instead and answer with shell_send. If it does not finish within timeout_seconds (default %s) it keeps running: running is true, shell_read collects the rest, shell_send "\u0003" interrupts it.`,
+				humanBytes(int64(s.lim.maxOutput)), s.lim.execTimeout)}, s.toolShellExec)
+		addTool(srv, &mcp.Tool{Name: "shell_read", Annotations: &mcp.ToolAnnotations{Title: "Read from a shell", ReadOnlyHint: true, OpenWorldHint: boolPtr(true)},
+			Description: "Wait for the command still running in a shell session and return its new output (and exit code once it finished); with no command running, return whatever the shell printed since."}, s.toolShellRead)
+		addTool(srv, &mcp.Tool{Name: "shell_send", Annotations: destructive("Type into a shell"),
+			Description: `Type keys into a shell session as is, for interactive programs (answers to prompts, a REPL) or "\u0003" (Ctrl+C) to interrupt; returns what the shell printed within wait_seconds, screen text included.`}, s.toolShellSend)
+		addTool(srv, &mcp.Tool{Name: "shell_list", Annotations: &mcp.ToolAnnotations{Title: "List shells", ReadOnlyHint: true},
+			Description: fmt.Sprintf("List the open shell sessions. Sessions unused for %s are closed.", s.lim.shellIdle)}, s.toolShellList)
+		addTool(srv, &mcp.Tool{Name: "shell_close", Annotations: &mcp.ToolAnnotations{Title: "Close a shell", IdempotentHint: true, DestructiveHint: boolPtr(false)},
+			Description: "Close a shell session (a running command is killed)."}, s.toolShellClose)
+		addTool(srv, &mcp.Tool{Name: "exec", Annotations: destructive("Run one command"),
+			Description: fmt.Sprintf(`Run one command in a fresh shell on a device (needs exec), which then closes, and return its output (at most %s) and exit code. For several commands that build on each other (cd, variables), use shell_open and shell_exec.
+Windows devices: the command runs in PowerShell. Default time limit %s; the command is stopped after it.`,
 				humanBytes(int64(s.lim.maxOutput)), s.lim.execTimeout)}, s.toolExec)
 	}
 	if s.policy.anyGrants(capWrite) {
@@ -324,7 +340,7 @@ func (s *mcpServer) toolListDir(ctx context.Context, _ *mcp.CallToolRequest, in 
 	var entries []files.Entry
 	err = d.withFiles(ctx, func(c *files.Client) error {
 		var err error
-		entries, err = c.List(ctx, in.Path, in.Hidden)
+		entries, err = c.List(ctx, homeRelative(in.Path, c.Windows()), in.Hidden)
 		return err
 	})
 	if err != nil {
@@ -400,7 +416,8 @@ func (s *mcpServer) toolReadFile(ctx context.Context, _ *mcp.CallToolRequest, in
 	defer os.RemoveAll(tmp)
 	var data []byte
 	err = d.withFiles(ctx, func(c *files.Client) error {
-		e, err := statRemote(ctx, c, in.Path)
+		path := homeRelative(in.Path, c.Windows())
+		e, err := statRemote(ctx, c, path)
 		if err != nil {
 			return err
 		}
@@ -413,7 +430,7 @@ func (s *mcpServer) toolReadFile(ctx context.Context, _ *mcp.CallToolRequest, in
 			return fmt.Errorf("%s is %s, more than the %s read_file returns (--max-read)", in.Path, humanBytes(e.Size), humanBytes(s.lim.maxRead))
 		}
 		local := filepath.Join(tmp, "data")
-		if err := c.Download(ctx, in.Path, local, files.TransferOptions{}); err != nil {
+		if err := c.Download(ctx, path, local, files.TransferOptions{}); err != nil {
 			return err
 		}
 		f, err := os.Open(local)
@@ -505,7 +522,7 @@ func (s *mcpServer) toolExec(ctx context.Context, _ *mcp.CallToolRequest, in exe
 	switch {
 	case res.TimedOut:
 		out.Note = fmt.Sprintf("the command did not finish within %s and was stopped", timeout)
-	case windows:
+	case windows && !res.ExitKnown:
 		out.Note = "Windows device: the exit code is not reported by RustDesk; check the output"
 	}
 	return nil, out, nil
@@ -556,7 +573,8 @@ func (s *mcpServer) toolWriteFile(ctx context.Context, _ *mcp.CallToolRequest, i
 		if base == "" || strings.HasSuffix(in.Path, "/") || strings.HasSuffix(in.Path, `\`) {
 			return fmt.Errorf("%q names no file", in.Path)
 		}
-		e, err := statRemote(ctx, c, in.Path)
+		path := homeRelative(in.Path, c.Windows())
+		e, err := statRemote(ctx, c, path)
 		if err != nil && !isNoSuchFolder(err) {
 			return err
 		}
@@ -570,7 +588,7 @@ func (s *mcpServer) toolWriteFile(ctx context.Context, _ *mcp.CallToolRequest, i
 		if err := os.WriteFile(local, data, 0o600); err != nil {
 			return err
 		}
-		return c.Upload(ctx, local, in.Path, files.TransferOptions{})
+		return c.Upload(ctx, local, path, files.TransferOptions{})
 	})
 	if err != nil {
 		return nil, writeFileOut{}, toolErr(err)
@@ -603,7 +621,10 @@ func (s *mcpServer) toolMkdir(ctx context.Context, _ *mcp.CallToolRequest, in mk
 		return nil, mkdirOut{}, errors.New("empty path")
 	}
 	s.logf("mkdir %s %q", d.id, in.Path)
-	err = d.withFiles(ctx, func(c *files.Client) error { return c.Mkdir(ctx, in.Path) })
+	err = d.withFiles(ctx, func(c *files.Client) error {
+		p := homeRelative(in.Path, c.Windows())
+		return c.Mkdir(ctx, p)
+	})
 	if err != nil {
 		return nil, mkdirOut{}, toolErr(err)
 	}
@@ -647,7 +668,10 @@ func (s *mcpServer) toolDownload(ctx context.Context, _ *mcp.CallToolRequest, in
 				cancel(tooBig)
 			}
 		}}
-	err = d.withFiles(dctx, func(c *files.Client) error { return c.Download(dctx, in.RemotePath, local, opt) })
+	err = d.withFiles(dctx, func(c *files.Client) error {
+		p := homeRelative(in.RemotePath, c.Windows())
+		return c.Download(dctx, p, local, opt)
+	})
 	if err != nil {
 		if errors.Is(context.Cause(dctx), tooBig) {
 			return nil, transferOut{}, tooBig
@@ -680,7 +704,10 @@ func (s *mcpServer) toolUpload(ctx context.Context, _ *mcp.CallToolRequest, in t
 	var last files.Progress
 	opt := files.TransferOptions{Recursive: in.Recursive, ShowHidden: true, SkipExisting: !in.Overwrite,
 		Progress: func(p files.Progress) { last = p }}
-	err = d.withFiles(ctx, func(c *files.Client) error { return c.Upload(ctx, local, in.RemotePath, opt) })
+	err = d.withFiles(ctx, func(c *files.Client) error {
+		p := homeRelative(in.RemotePath, c.Windows())
+		return c.Upload(ctx, local, p, opt)
+	})
 	if err != nil {
 		if errors.Is(err, files.ErrIsDirectory) {
 			return nil, transferOut{}, fmt.Errorf("%s is a folder (set recursive)", in.LocalPath)
@@ -878,4 +905,27 @@ func (s *mcpServer) toolForwardClose(ctx context.Context, _ *mcp.CallToolRequest
 	s.logf("forward_close %s", in.ID)
 	f.stop()
 	return nil, forwardCloseOut{Closed: true}, nil
+}
+
+// homeRelative makes a relative remote path relative to the device's
+// home folder ("~"). The device would resolve it against its own working
+// folder, which for the RustDesk service is a system folder (on Windows,
+// C:WindowsSystem32, not writable).
+func homeRelative(p string, win bool) string {
+	if p == "" || strings.HasPrefix(p, "~") || strings.HasPrefix(p, "/") ||
+		win && (strings.HasPrefix(p, `\`) || len(p) >= 2 && p[1] == ':') {
+		return p
+	}
+	sep := "/"
+	if win {
+		sep = `\`
+		p = strings.ReplaceAll(p, "/", `\`)
+	}
+	for strings.HasPrefix(p, "."+sep) {
+		p = p[2:]
+	}
+	if p == "." {
+		return "~"
+	}
+	return "~" + sep + p
 }

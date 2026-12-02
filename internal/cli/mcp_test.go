@@ -33,7 +33,7 @@ type mcpEnv struct {
 
 func defaultLimits() mcpLimits {
 	return mcpLimits{maxOutput: 64 << 10, maxRead: 1 << 20, maxWrite: 1 << 20, maxTransfer: 4 << 20,
-		execTimeout: 10 * time.Second, maxExecTimeout: time.Minute, idle: time.Minute, maxForwards: 2}
+		execTimeout: 10 * time.Second, maxExecTimeout: time.Minute, idle: time.Minute, maxForwards: 2, maxShells: 2, shellIdle: time.Minute}
 }
 
 // startMCP runs a fake device and rdcli mcp with an in-memory client.
@@ -158,7 +158,8 @@ func TestMCPToolsFollowPolicy(t *testing.T) {
 		t.Fatalf("tools with nothing allowed %v", got)
 	}
 	e = startMCP(t, testpeer.Options{}, []string{testDevice + "=exec", "555=write,forward"}, defaultLimits(), nil)
-	want := []string{"device_info", "devices", "exec", "forward_close", "forward_list", "forward_open", "list_dir", "mkdir", "read_file", "servers", "write_file"}
+	want := []string{"device_info", "devices", "exec", "forward_close", "forward_list", "forward_open", "list_dir", "mkdir", "read_file", "servers",
+		"shell_close", "shell_exec", "shell_list", "shell_open", "shell_read", "shell_send", "write_file"}
 	if got := e.tools(); !slices.Equal(got, want) {
 		t.Fatalf("tools %v, want %v", got, want)
 	}
@@ -248,11 +249,26 @@ func TestMCPExecTimeoutAndLimits(t *testing.T) {
 }
 
 func TestMCPExecWindows(t *testing.T) {
+	// Windows devices run exec in a PowerShell session, with an exit code.
 	e := startMCP(t, testpeer.Options{Platform: "Windows"}, []string{testDevice + "=exec"}, defaultLimits(), nil)
 	var out execOut
-	e.mustCall("exec", map[string]any{"device": testDevice, "command": "dir"}, &out)
-	if !out.Screen || out.ExitCode != nil || !strings.Contains(out.Note, "Windows") || !strings.Contains(out.Output, "DIR") {
+	e.mustCall("exec", map[string]any{"device": testDevice, "command": "echo hi"}, &out)
+	if out.Output != "hi\n" || out.Screen || out.ExitCode == nil || *out.ExitCode != 0 || out.Note != "" {
 		t.Fatalf("windows: %+v", out)
+	}
+	out = execOut{}
+	e.mustCall("exec", map[string]any{"device": testDevice, "command": "code 4"}, &out)
+	if out.ExitCode == nil || *out.ExitCode != 4 {
+		t.Fatalf("windows code: %+v", out)
+	}
+	if e.srv.Logins != 1 {
+		t.Fatalf("%d logins", e.srv.Logins)
+	}
+	e.ms.mu.Lock()
+	n := len(e.ms.shells)
+	e.ms.mu.Unlock()
+	if d, _ := e.ms.device(testDevice, capExec); n != 0 || d.shells != 0 {
+		t.Fatalf("exec left shells open: %d, %d", n, d.shells)
 	}
 }
 
@@ -565,5 +581,156 @@ func TestMCPStdio(t *testing.T) {
 	}
 	if strings.Contains(stderr.String(), "s3cret") {
 		t.Fatalf("the password is in the log: %s", stderr.String())
+	}
+}
+
+func openShell(t *testing.T, e *mcpEnv) shellInfo {
+	t.Helper()
+	var info shellInfo
+	e.mustCall("shell_open", map[string]any{"device": testDevice}, &info)
+	return info
+}
+
+func shellRun(t *testing.T, e *mcpEnv, tool string, args map[string]any) shellOut {
+	t.Helper()
+	var out shellOut
+	e.mustCall(tool, args, &out)
+	return out
+}
+
+func wantCode(t *testing.T, what string, out shellOut, output string, code int) {
+	t.Helper()
+	if out.Output != output || out.ExitCode == nil || *out.ExitCode != code || out.Running || out.Ended {
+		t.Fatalf("%s: %+v (exit %v), want %q exit %d", what, out, out.ExitCode, output, code)
+	}
+}
+
+func TestMCPShellKeepsState(t *testing.T) {
+	e := startMCP(t, testpeer.Options{}, []string{testDevice + "=exec"}, defaultLimits(), nil)
+	info := openShell(t, e)
+	if info.Session != "sh-1" || info.Shell != "posix" || info.Cwd != "/home/alice" {
+		t.Fatalf("shell_open: %+v", info)
+	}
+	ex := func(cmd string) shellOut {
+		return shellRun(t, e, "shell_exec", map[string]any{"session": info.Session, "command": cmd})
+	}
+	wantCode(t, "cd", ex("cd /tmp"), "", 0)
+	wantCode(t, "pwd", ex("pwd"), "/tmp\n", 0)
+	wantCode(t, "set", ex("set A=it's 1"), "", 0)
+	wantCode(t, "get", ex("get A"), "it's 1\n", 0)
+	wantCode(t, "code", ex("code 3"), "", 3)
+	wantCode(t, "not found", ex("nope"), "nope: command not found\n", 127)
+	wantCode(t, "cd fails", ex("cd missing; pwd"), "cd: missing: No such file or directory\n/tmp\n", 0)
+	wantCode(t, "big", ex("big 5000"), strings.Repeat("x", 5000)+"\n", 0)
+	// One-shot exec shares the connection and keeps out of the shell.
+	var eo execOut
+	e.mustCall("exec", map[string]any{"device": testDevice, "command": "echo one-shot"}, &eo)
+	if eo.Output != "one-shot\n" {
+		t.Fatalf("exec next to a shell: %+v", eo)
+	}
+	wantCode(t, "pwd after exec", ex("pwd"), "/tmp\n", 0)
+	if e.srv.Logins != 1 {
+		t.Fatalf("%d logins", e.srv.Logins)
+	}
+	// The idle janitor leaves a device with an open shell alone.
+	d, _ := e.ms.device(testDevice, capExec)
+	d.closeIdle(0)
+	wantCode(t, "after janitor", ex("pwd"), "/tmp\n", 0)
+
+	var list shellListOut
+	e.mustCall("shell_list", nil, &list)
+	if len(list.Sessions) != 1 || list.Sessions[0].Session != "sh-1" || list.Sessions[0].Device != testDevice {
+		t.Fatalf("shell_list: %+v", list)
+	}
+	var closed shellCloseOut
+	e.mustCall("shell_close", map[string]any{"session": "sh-1"}, &closed)
+	if !closed.Closed {
+		t.Fatal("shell_close")
+	}
+	e.mustFail("shell_exec", map[string]any{"session": "sh-1", "command": "pwd"}, "no shell session")
+	e.mustFail("shell_close", map[string]any{"session": "sh-9"}, "no shell session")
+}
+
+func TestMCPShellTimeoutReadSend(t *testing.T) {
+	e := startMCP(t, testpeer.Options{}, []string{testDevice + "=exec"}, defaultLimits(), nil)
+	sid := openShell(t, e).Session
+	out := shellRun(t, e, "shell_exec", map[string]any{"session": sid, "command": "slow 1500", "timeout_seconds": 1})
+	if !out.Running || out.ExitCode != nil || out.Output != "started\n" {
+		t.Fatalf("slow: %+v", out)
+	}
+	e.mustFail("shell_exec", map[string]any{"session": sid, "command": "pwd"}, "shell_read")
+	wantCode(t, "read", shellRun(t, e, "shell_read", map[string]any{"session": sid, "wait_seconds": 5}), "finished\n", 0)
+
+	out = shellRun(t, e, "shell_exec", map[string]any{"session": sid, "command": "sleep", "timeout_seconds": 1})
+	if !out.Running {
+		t.Fatalf("sleep: %+v", out)
+	}
+	out = shellRun(t, e, "shell_send", map[string]any{"session": sid, "input": "\u0003", "wait_seconds": 1})
+	if out.Running || !strings.Contains(out.Output, "^C") {
+		t.Fatalf("Ctrl+C: %+v", out)
+	}
+	wantCode(t, "after Ctrl+C", shellRun(t, e, "shell_exec", map[string]any{"session": sid, "command": "echo ok"}), "ok\n", 0)
+	e.mustFail("shell_exec", map[string]any{"session": sid, "command": "x", "timeout_seconds": 3600}, "--max-exec-timeout")
+
+	// The shell exits: the session is dropped.
+	out = shellRun(t, e, "shell_send", map[string]any{"session": sid, "input": "exit\n", "wait_seconds": 1})
+	if !out.Ended {
+		t.Fatalf("exit: %+v", out)
+	}
+	var list shellListOut
+	e.mustCall("shell_list", nil, &list)
+	if len(list.Sessions) != 0 {
+		t.Fatalf("after exit: %+v", list)
+	}
+}
+
+func TestMCPShellWindows(t *testing.T) {
+	e := startMCP(t, testpeer.Options{Platform: "Windows"}, []string{testDevice + "=exec"}, defaultLimits(), nil)
+	info := openShell(t, e)
+	if info.Shell != "powershell" || info.Cwd != `C:\Users\alice` {
+		t.Fatalf("shell_open: %+v", info)
+	}
+	ex := func(cmd string) shellOut {
+		return shellRun(t, e, "shell_exec", map[string]any{"session": info.Session, "command": cmd})
+	}
+	wantCode(t, "cd", ex(`cd D:\work; pwd`), "D:\\work\n", 0)
+	wantCode(t, "pwd", ex("pwd"), "D:\\work\n", 0)
+	wantCode(t, "code", ex("code 2"), "", 2)
+}
+
+func TestMCPShellLimits(t *testing.T) {
+	lim := defaultLimits()
+	lim.shellIdle = 50 * time.Millisecond
+	e := startMCP(t, testpeer.Options{}, []string{testDevice + "=exec", "555"}, lim, nil)
+	e.mustFail("shell_open", map[string]any{"device": "555"}, "--allow 555=exec")
+	openShell(t, e)
+	openShell(t, e)
+	e.mustFail("shell_open", map[string]any{"device": testDevice}, "--max-shells")
+	time.Sleep(100 * time.Millisecond)
+	e.ms.closeIdleShells()
+	var list shellListOut
+	e.mustCall("shell_list", nil, &list)
+	if len(list.Sessions) != 0 {
+		t.Fatalf("idle shells left: %+v", list)
+	}
+	if d, _ := e.ms.device(testDevice, capExec); d.shells != 0 {
+		t.Fatalf("device counts %d shells", d.shells)
+	}
+}
+
+func TestHomeRelative(t *testing.T) {
+	for _, c := range []struct {
+		in   string
+		win  bool
+		want string
+	}{
+		{"", false, ""}, {"a.txt", false, "~/a.txt"}, {"./x/y", false, "~/x/y"}, {".", false, "~"},
+		{"/etc/hosts", false, "/etc/hosts"}, {"~/x", false, "~/x"}, {`C:x`, false, "~/C:x"},
+		{"a.txt", true, `~\a.txt`}, {"x/y", true, `~\x\y`}, {`.\x`, true, `~\x`}, {`C:\x`, true, `C:\x`},
+		{`\srv\share`, true, `\srv\share`}, {"/", true, "/"}, {`~\x`, true, `~\x`},
+	} {
+		if got := homeRelative(c.in, c.win); got != c.want {
+			t.Errorf("homeRelative(%q, %v) = %q, want %q", c.in, c.win, got, c.want)
+		}
 	}
 }

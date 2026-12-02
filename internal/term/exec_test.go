@@ -22,6 +22,8 @@ func TestCleanOutput(t *testing.T) {
 		{"bad \xff utf8", "bad \uFFFD utf8"},
 		{"unterminated \x1b[12", "unterminated "},
 		{"tab\tok", "tab\tok"},
+		// ...and move it forward instead of printing blanks.
+		{"Name\x1b[4CMode\x1b[Cx", "Name    Mode x"},
 	}
 	for _, c := range cases {
 		if got := CleanOutput([]byte(c.in)); got != c.want {
