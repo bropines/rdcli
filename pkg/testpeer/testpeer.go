@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -43,6 +44,10 @@ type Options struct {
 	TwoFA        string // the peer asks for this 2FA code after the password
 	Platform     string
 	SameLAN      bool // hbbs answers with the peer's LAN address (one public IP)
+	// Devices are more IDs the fake device answers for (a fleet on one
+	// server); OfflineIDs are registered IDs hbbs reports offline.
+	Devices    []string
+	OfflineIDs []string
 	// Home and Files set up the device's file system (POSIX paths; Files
 	// maps paths to contents). Home defaults to /home/alice.
 	Home  string
@@ -76,6 +81,10 @@ type Server struct {
 	FS *FS
 	// Commands records the commands run by wrapped one-shot shells.
 	Commands []string
+	// OnlineQueries counts OnlineRequests; DialedIDs records the IDs
+	// connections were asked for.
+	OnlineQueries int
+	DialedIDs     []string
 }
 
 // Start runs the fake server on loopback.
@@ -212,16 +221,28 @@ func (s *Server) serveHbbs(c net.Conn) {
 		case *pb.RendezvousMessage_RequestRelay:
 			// a client-initiated relay (after a direct-connection answer)
 			rr := u.RequestRelay
-			if rr.Id != s.o.PeerID || rr.Uuid == "" {
+			if !s.known(rr.Id) || rr.Uuid == "" {
 				return
 			}
 			s.mu.Lock()
 			s.ClientRelays++
 			s.mu.Unlock()
-			go s.runPeer(rr.Uuid, rr.ConnType)
+			go s.runPeer(rr.Uuid, rr.Id, rr.ConnType)
 			r.send(&pb.RendezvousMessage{Union: &pb.RendezvousMessage_RelayResponse{RelayResponse: &pb.RelayResponse{
 				Uuid: rr.Uuid, RelayServer: rr.RelayServer, Version: "1.5.0",
 			}}})
+		case *pb.RendezvousMessage_OnlineRequest:
+			peers := u.OnlineRequest.Peers
+			states := make([]byte, (len(peers)+7)/8)
+			for i, id := range peers {
+				if s.known(id) && !s.offline(id) {
+					states[i/8] |= 0x80 >> (i % 8)
+				}
+			}
+			s.mu.Lock()
+			s.OnlineQueries++
+			s.mu.Unlock()
+			r.send(&pb.RendezvousMessage{Union: &pb.RendezvousMessage_OnlineResponse{OnlineResponse: &pb.OnlineResponse{States: states}}})
 		case *pb.RendezvousMessage_PunchHoleRequest:
 			req := u.PunchHoleRequest
 			if req.LicenceKey != s.Key {
@@ -232,9 +253,9 @@ func (s *Server) serveHbbs(c net.Conn) {
 				r.send(&pb.RendezvousMessage{Union: &pb.RendezvousMessage_PunchHoleResponse{PunchHoleResponse: &pb.PunchHoleResponse{OtherFailure: "Connection failed, please login!"}}})
 				return
 			}
-			if s.o.Offline || req.Id != s.o.PeerID {
+			if s.offline(req.Id) || !s.known(req.Id) {
 				f := pb.PunchHoleResponse_OFFLINE
-				if req.Id != s.o.PeerID {
+				if !s.known(req.Id) && !slices.Contains(s.o.OfflineIDs, req.Id) {
 					f = pb.PunchHoleResponse_ID_NOT_EXIST
 				}
 				r.send(&pb.RendezvousMessage{Union: &pb.RendezvousMessage_PunchHoleResponse{PunchHoleResponse: &pb.PunchHoleResponse{Failure: f}}})
@@ -244,16 +265,19 @@ func (s *Server) serveHbbs(c net.Conn) {
 				// hbbs sent FetchLocalAddr; the peer's LocalAddr comes back
 				// as a PunchHoleResponse with its LAN address.
 				r.send(&pb.RendezvousMessage{Union: &pb.RendezvousMessage_PunchHoleResponse{PunchHoleResponse: &pb.PunchHoleResponse{
-					SocketAddr: []byte{192, 168, 1, 5, 0x52, 0x6c}, Pk: s.signIdPk(s.sk, s.o.PeerID, s.peerPK, 0),
+					SocketAddr: []byte{192, 168, 1, 5, 0x52, 0x6c}, Pk: s.signIdPk(s.sk, req.Id, s.peerPK, 0),
 					RelayServer: s.hbbr.Addr().String(), Union: &pb.PunchHoleResponse_IsLocal{IsLocal: true},
 				}}})
 				continue
 			}
+			s.mu.Lock()
+			s.DialedIDs = append(s.DialedIDs, req.Id)
+			s.mu.Unlock()
 			uuid := fmt.Sprintf("u-%d", time.Now().UnixNano())
-			go s.runPeer(uuid, req.ConnType)
+			go s.runPeer(uuid, req.Id, req.ConnType)
 			r.send(&pb.RendezvousMessage{Union: &pb.RendezvousMessage_RelayResponse{RelayResponse: &pb.RelayResponse{
 				Uuid: uuid, RelayServer: s.hbbr.Addr().String(), Version: "1.5.0",
-				Union: &pb.RelayResponse_Pk{Pk: s.signIdPk(s.sk, s.o.PeerID, s.peerPK, 0)},
+				Union: &pb.RelayResponse_Pk{Pk: s.signIdPk(s.sk, req.Id, s.peerPK, 0)},
 			}}})
 		}
 	}
@@ -336,7 +360,7 @@ func (p *pconn) recv() (*pb.Message, error) {
 	}
 }
 
-func (s *Server) runPeer(uuid string, ct pb.ConnType) {
+func (s *Server) runPeer(uuid, id string, ct pb.ConnType) {
 	c, err := net.Dial("tcp", s.hbbr.Addr().String())
 	if err != nil {
 		return
@@ -352,7 +376,7 @@ func (s *Server) runPeer(uuid string, ct pb.ConnType) {
 	if s.o.PeerKxV1 {
 		adv = 1
 	}
-	p.send(&pb.Message{Union: &pb.Message_SignedId{SignedId: &pb.SignedId{Id: s.signIdPk(s.peerSK, s.o.PeerID, ephPub[:], adv)}}})
+	p.send(&pb.Message{Union: &pb.Message_SignedId{SignedId: &pb.SignedId{Id: s.signIdPk(s.peerSK, id, ephPub[:], adv)}}})
 	m, err := p.recv()
 	if err != nil {
 		return
@@ -823,4 +847,14 @@ func BurstServer(t testing.TB, n int) string {
 		}
 	}()
 	return ln.Addr().String()
+}
+
+// known: the fake device answers for id.
+func (s *Server) known(id string) bool {
+	return id == s.o.PeerID || slices.Contains(s.o.Devices, id)
+}
+
+// offline: hbbs reports id offline.
+func (s *Server) offline(id string) bool {
+	return s.o.Offline && id == s.o.PeerID || slices.Contains(s.o.OfflineIDs, id)
 }

@@ -33,9 +33,76 @@ type Terminals struct {
 	stop context.CancelFunc
 }
 
+// termSub is one terminal's subscriber. The read loop only queues events
+// for it (push never blocks), and a pump goroutine hands them on in order:
+// a slow reader holds up its own terminal only, not the others on the
+// session.
 type termSub struct {
 	ch   chan event
 	gone chan struct{}
+
+	mu      sync.Mutex
+	q       []event
+	qBytes  int
+	dropped bool
+	wake    chan struct{}
+}
+
+// maxQueued bounds the output queued for one reader that fell behind.
+const maxQueued = 64 << 20
+
+func newTermSub(buf int) *termSub {
+	s := &termSub{ch: make(chan event, buf), gone: make(chan struct{}), wake: make(chan struct{}, 1)}
+	go s.pump()
+	return s
+}
+
+// push queues an event; past maxQueued, output is dropped (once noted).
+func (s *termSub) push(ev event) {
+	s.mu.Lock()
+	if ev.data != nil && s.qBytes+len(ev.data) > maxQueued {
+		if !s.dropped {
+			s.dropped = true
+			s.q = append(s.q, event{err: errors.New("output dropped: the reader fell behind")})
+		}
+		s.mu.Unlock()
+		return
+	}
+	s.q = append(s.q, ev)
+	s.qBytes += len(ev.data)
+	s.mu.Unlock()
+	select {
+	case s.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (s *termSub) pump() {
+	for {
+		s.mu.Lock()
+		if len(s.q) == 0 {
+			s.mu.Unlock()
+			select {
+			case <-s.wake:
+				continue
+			case <-s.gone:
+				return
+			}
+		}
+		ev := s.q[0]
+		s.q[0] = event{}
+		s.q = s.q[1:]
+		s.qBytes -= len(ev.data)
+		if s.qBytes == 0 {
+			s.dropped = false
+		}
+		s.mu.Unlock()
+		select {
+		case s.ch <- ev:
+		case <-s.gone:
+			return
+		}
+	}
 }
 
 // NewTerminals takes over s: it reads all its messages from now on.
@@ -116,10 +183,7 @@ func (t *Terminals) readLoop() {
 		if sub == nil {
 			continue
 		}
-		select {
-		case sub.ch <- ev:
-		case <-sub.gone:
-		}
+		sub.push(ev)
 	}
 }
 
@@ -179,7 +243,7 @@ func (t *Terminals) Exec(ctx context.Context, o ExecOptions) (ExecResult, error)
 	t.mu.Lock()
 	id := t.next
 	t.next++
-	sub := &termSub{ch: make(chan event, 64), gone: make(chan struct{})}
+	sub := newTermSub(64)
 	t.subs[id] = sub
 	t.mu.Unlock()
 	defer func() {

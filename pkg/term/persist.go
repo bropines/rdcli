@@ -120,7 +120,7 @@ func (t *Terminals) OpenShell(ctx context.Context, o PersistOptions) (*Shell, er
 	t.mu.Lock()
 	id := t.next
 	t.next++
-	sub := &termSub{ch: make(chan event, 256), gone: make(chan struct{})}
+	sub := newTermSub(256)
 	t.subs[id] = sub
 	t.mu.Unlock()
 	sh := &Shell{t: t, id: id, sub: sub, o: o, changed: make(chan struct{}),

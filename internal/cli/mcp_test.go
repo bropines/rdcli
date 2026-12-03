@@ -701,11 +701,13 @@ func TestMCPShellWindows(t *testing.T) {
 func TestMCPShellLimits(t *testing.T) {
 	lim := defaultLimits()
 	lim.shellIdle = 50 * time.Millisecond
-	e := startMCP(t, testpeer.Options{}, []string{testDevice + "=exec", "555"}, lim, nil)
+	e := startMCP(t, testpeer.Options{Devices: []string{"222"}}, []string{testDevice + "=exec", "555", "222=exec"}, lim, nil)
 	e.mustFail("shell_open", map[string]any{"device": "555"}, "--allow 555=exec")
 	openShell(t, e)
 	openShell(t, e)
 	e.mustFail("shell_open", map[string]any{"device": testDevice}, "--max-shells")
+	// The limit is per device.
+	e.mustCall("shell_open", map[string]any{"device": "222"}, nil)
 	time.Sleep(100 * time.Millisecond)
 	e.ms.closeIdleShells()
 	var list shellListOut

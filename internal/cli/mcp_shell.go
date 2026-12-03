@@ -123,10 +123,15 @@ func (s *mcpServer) toolShellOpen(ctx context.Context, _ *mcp.CallToolRequest, i
 		return nil, shellInfo{}, err
 	}
 	s.mu.Lock()
-	n := len(s.shells)
+	n := 0
+	for _, m := range s.shells {
+		if m.dev == d {
+			n++
+		}
+	}
 	s.mu.Unlock()
 	if n >= s.lim.maxShells {
-		return nil, shellInfo{}, fmt.Errorf("%d shells are open, the most this server allows (--max-shells); close one first", n)
+		return nil, shellInfo{}, fmt.Errorf("%d shells are open on %s, the most this server allows per device (--max-shells); close one first", n, d.id)
 	}
 	s.logf("shell_open %s", d.id)
 	cctx, cancel := context.WithTimeout(ctx, 90*time.Second)

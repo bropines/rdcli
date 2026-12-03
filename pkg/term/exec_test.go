@@ -3,6 +3,7 @@ package term
 import (
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 )
 
@@ -60,5 +61,38 @@ func TestCapBuffer(t *testing.T) {
 	small.Write([]byte("abc"))
 	if string(small.Bytes()) != "abc" {
 		t.Fatalf("%q", small.Bytes())
+	}
+}
+
+func TestTermSubNeverBlocks(t *testing.T) {
+	s := newTermSub(1)
+	defer close(s.gone)
+	done := make(chan struct{})
+	go func() {
+		for i := range 5000 { // nobody reads yet
+			s.push(event{data: []byte{byte(i)}})
+		}
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("push blocked on a reader that does not read")
+	}
+	for i := range 5000 {
+		if ev := <-s.ch; len(ev.data) != 1 || ev.data[0] != byte(i) {
+			t.Fatalf("event %d out of order: %v", i, ev.data)
+		}
+	}
+	// Past the bound, output is dropped with one note.
+	big := make([]byte, maxQueued/2+1)
+	s.push(event{data: big})
+	s.push(event{data: big})
+	s.push(event{data: big})
+	if ev := <-s.ch; len(ev.data) != len(big) {
+		t.Fatal("first chunk lost")
+	}
+	if ev := <-s.ch; ev.err == nil {
+		t.Fatalf("no drop note: %d bytes", len(ev.data))
 	}
 }

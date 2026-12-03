@@ -208,7 +208,7 @@ and Linux, PowerShell on Windows.
   for Enter) and answered the same way; `shell_send` and `shell_read` then
   return what the terminal shows.
 - `shell_list` shows the open sessions, `shell_close` ends one. At most
-  `--max-shells 8` are open at a time; one unused for `--shell-idle 30m` is
+  `--max-shells 8` are open on one device; one unused for `--shell-idle 30m` is
   closed.
 - `exec` is for a single command: it opens a shell, runs the command, and
   closes the shell (on Windows also in PowerShell, with the exit code).
@@ -263,7 +263,7 @@ command) goes to stderr, which Claude Desktop keeps in its MCP logs.
 - **Limits** (flags): `--max-output 256K` per command (the start and the end
   are kept), `--exec-timeout 60s` (a call may ask for up to
   `--max-exec-timeout 10m`), `--max-read 1M` per `read_file`, `--max-write 10M`
-  per `write_file`, `--max-forwards 8`.
+  per `write_file`, `--max-forwards 8` per device.
 - `write_file` refuses to replace an existing file unless the call sets
   `overwrite`.
 - **Forwards** listen on 127.0.0.1 only and need multiplexed forwarding

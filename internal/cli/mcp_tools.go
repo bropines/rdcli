@@ -822,10 +822,15 @@ func (s *mcpServer) toolForwardOpen(ctx context.Context, _ *mcp.CallToolRequest,
 		return nil, mcpForward{}, fmt.Errorf("bad local_port %d", in.LocalPort)
 	}
 	s.mu.Lock()
-	n := len(s.forwards)
+	n := 0
+	for _, f := range s.forwards {
+		if f.Device == d.id {
+			n++
+		}
+	}
 	s.mu.Unlock()
 	if n >= s.lim.maxForwards {
-		return nil, mcpForward{}, fmt.Errorf("%d forwards are open, the most this server allows (--max-forwards); close one first", n)
+		return nil, mcpForward{}, fmt.Errorf("%d forwards are open on %s, the most this server allows per device (--max-forwards); close one first", n, d.id)
 	}
 	s.logf("forward_open %s 127.0.0.1:%d -> %s", d.id, in.LocalPort, tg)
 	t, err := d.target(ctx)

@@ -6,7 +6,10 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // panel mimics RD Panel's client API (internal/clientapi): password, then a
@@ -92,5 +95,48 @@ func TestLoginWithTOTPAndAddressBook(t *testing.T) {
 	c.Token = "expired"
 	if _, err := c.AllPeers(ctx); !errors.Is(err, ErrUnauthorized) {
 		t.Fatalf("expired token: %v", err)
+	}
+}
+
+func TestPeerCache(t *testing.T) {
+	s := panel(t)
+	var hits atomic.Int32
+	inner := s.Config.Handler
+	s.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/ab/personal" {
+			hits.Add(1)
+		}
+		inner.ServeHTTP(w, r)
+	})
+	c := &PeerCache{Client: &Client{Base: s.URL, Token: "tok"}, TTL: time.Hour}
+	ctx := context.Background()
+	var wg sync.WaitGroup
+	for range 10 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if p, ok, err := c.Lookup(ctx, "222"); !ok || err != nil || p.Password != "shared" {
+				t.Errorf("lookup: %+v %v %v", p, ok, err)
+			}
+		}()
+	}
+	wg.Wait()
+	if hits.Load() != 1 {
+		t.Fatalf("%d fetches for 10 lookups", hits.Load())
+	}
+	// A failed refresh serves the stale entries.
+	c.TTL = time.Nanosecond
+	time.Sleep(5 * time.Millisecond) // coarse clocks (Windows)
+	c.Client.Token = "expired"
+	if p, ok, _ := c.Lookup(ctx, "111"); !ok || p.Alias != "home" {
+		t.Fatalf("stale lookup: %+v %v", p, ok)
+	}
+	c.MaxStale = -1
+	if _, err := c.Peers(ctx); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("no stale entries: %v", err)
+	}
+	c.Invalidate()
+	if _, ok, _ := c.Lookup(ctx, "111"); ok {
+		t.Fatal("found after Invalidate with a bad token")
 	}
 }

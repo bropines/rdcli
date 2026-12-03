@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -503,5 +504,27 @@ func TestNoTokenOverPlainWebSocket(t *testing.T) {
 	var re *rendezvous.Error
 	if !errors.As(err, &re) || re.Code != rendezvous.CodeInsecure {
 		t.Fatalf("got %v", err)
+	}
+}
+
+func TestQueryOnline(t *testing.T) {
+	for _, kx := range []bool{false, true} {
+		srv := testpeer.Start(t, testpeer.Options{NoServerKX: kx, Devices: []string{"222"}, OfflineIDs: []string{"333"}})
+		rs := rendezvous.Server{IDServer: srv.IDServer(), Key: srv.Key}
+		ids := []string{"123456789", "222", "333", "444", "222", " "}
+		for i := range 9000 { // two batches
+			ids = append(ids, fmt.Sprint(900000000+i))
+		}
+		got, err := rendezvous.QueryOnline(ctx(t), rs, ids, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !got["123456789"] || !got["222"] || got["333"] || got["444"] || len(got) != 9004 || srv.OnlineQueries != 2 {
+			t.Fatalf("online: %d ids, %d queries, %v %v %v %v", len(got), srv.OnlineQueries, got["123456789"], got["222"], got["333"], got["444"])
+		}
+		rs.Key = base64.StdEncoding.EncodeToString(make([]byte, 32)) // a wrong key
+		if _, err := rendezvous.QueryOnline(ctx(t), rs, ids[:2], time.Second); err == nil && !kx {
+			t.Fatal("wrong server key accepted")
+		}
 	}
 }
