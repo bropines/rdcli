@@ -276,9 +276,12 @@ func TestMCPExecReconnectsDeadSession(t *testing.T) {
 	e := startMCP(t, testpeer.Options{}, []string{testDevice + "=exec"}, defaultLimits(), nil)
 	e.mustCall("exec", map[string]any{"device": testDevice, "command": "echo one"}, nil)
 	d, _ := e.ms.device(testDevice, capExec)
-	d.termMu.Lock()
-	d.terms.Close() // the link drops
-	d.termMu.Unlock()
+	tg, _ := d.target(context.Background())
+	terms, err := e.ms.sessions().Terminals(context.Background(), tg.Target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	terms.Close() // the link drops
 	var out execOut
 	e.mustCall("exec", map[string]any{"device": testDevice, "command": "echo two"}, &out)
 	if out.Output != "two\n" || e.srv.Logins != 2 {
@@ -633,8 +636,7 @@ func TestMCPShellKeepsState(t *testing.T) {
 		t.Fatalf("%d logins", e.srv.Logins)
 	}
 	// The idle janitor leaves a device with an open shell alone.
-	d, _ := e.ms.device(testDevice, capExec)
-	d.closeIdle(0)
+	e.ms.sessions().CloseIdle(0)
 	wantCode(t, "after janitor", ex("pwd"), "/tmp\n", 0)
 
 	var list shellListOut

@@ -45,8 +45,8 @@ func startFleet(t *testing.T) *testpeer.Server {
 	return srv
 }
 
-// fleet runs an rdcli command and returns its output and exit code.
-func fleet(t *testing.T, args ...string) (stdout, stderr string, code int) {
+// runCLI runs an rdcli command and returns its output and exit code.
+func runCLI(t *testing.T, args ...string) (stdout, stderr string, code int) {
 	t.Helper()
 	var o, e bytes.Buffer
 	fleetStdout, fleetStderr = &o, &e
@@ -79,31 +79,31 @@ func ndjson(t *testing.T, s string) map[string]map[string]any {
 func TestFleetExec(t *testing.T) {
 	startFleet(t)
 
-	out, errOut, code := fleet(t, "shell", "-q", "-t", "alpha", "-t", "beta", "-c", "echo hi")
+	out, errOut, code := runCLI(t, "shell", "-q", "-t", "alpha", "-t", "beta", "-c", "echo hi")
 	if code != 0 || !strings.Contains(out, "[alpha] hi\n") || !strings.Contains(out, "[beta] hi\n") {
 		t.Fatalf("code %d, out %q, err %q", code, out, errOut)
 	}
 
 	// A selector reaches the offline one too: exit 3, unless skipped.
-	out, errOut, code = fleet(t, "shell", "-t", "alias:*a", "-c", "echo hi")
+	out, errOut, code = runCLI(t, "shell", "-t", "alias:*a", "-c", "echo hi")
 	if code != exitFleetUnreachable || !strings.Contains(out, "[delta] rdcli: the device is offline") ||
 		!strings.Contains(errOut, "4 devices") || !strings.Contains(errOut, "offline") {
 		t.Fatalf("code %d, out %q, err %q", code, out, errOut)
 	}
-	out, _, code = fleet(t, "shell", "-q", "--skip-offline", "-t", "alias:*a", "-c", "echo hi")
+	out, _, code = runCLI(t, "shell", "-q", "--skip-offline", "-t", "alias:*a", "-c", "echo hi")
 	if code != 0 || strings.Contains(out, "delta") || strings.Count(out, "hi\n") != 3 {
 		t.Fatalf("code %d, out %q", code, out)
 	}
 
 	// A failing command: exit 1, with the code in the JSON.
-	out, _, code = fleet(t, "shell", "--json", "-t", "beta", "-t", "gamma", "-c", "code 5")
+	out, _, code = runCLI(t, "shell", "--json", "-t", "beta", "-t", "gamma", "-c", "code 5")
 	rs := ndjson(t, out)
 	if code != exitFleetFailed || len(rs) != 2 || rs["beta"]["status"] != "exit_nonzero" || rs["beta"]["exit_code"] != 5.0 || rs["gamma"]["device"] != "333" {
 		t.Fatalf("code %d, out %q", code, out)
 	}
 
 	// Identical output is printed once.
-	out, _, code = fleet(t, "shell", "-q", "--group-output", "--skip-offline", "-t", "all", "-c", "echo same")
+	out, _, code = runCLI(t, "shell", "-q", "--group-output", "--skip-offline", "-t", "all", "-c", "echo same")
 	if code != 0 || strings.Count(out, "same\n") != 1 || !strings.Contains(out, "=== 3 device(s): ") {
 		t.Fatalf("code %d, out %q", code, out)
 	}
@@ -111,16 +111,16 @@ func TestFleetExec(t *testing.T) {
 	// -T: a file of IDs and aliases, with comments.
 	list := filepath.Join(t.TempDir(), "targets")
 	os.WriteFile(list, []byte("# the office\nalpha\n333  # gamma\n\n"), 0o644)
-	out, _, code = fleet(t, "shell", "-q", "-T", list, "-c", "echo x")
+	out, _, code = runCLI(t, "shell", "-q", "-T", list, "-c", "echo x")
 	if code != 0 || !strings.Contains(out, "[alpha] x") || !strings.Contains(out, "[gamma] x") || strings.Contains(out, "beta") {
 		t.Fatalf("code %d, out %q", code, out)
 	}
 
 	// An interactive shell is for one device.
-	if _, _, code = fleet(t, "shell", "-t", "alpha"); code != 2 {
+	if _, _, code = runCLI(t, "shell", "-t", "alpha"); code != 2 {
 		t.Fatalf("shell -t without -c: code %d", code)
 	}
-	if _, _, code = fleet(t, "shell", "-t", "alpha", "-c", "x", testDevice); code != 2 {
+	if _, _, code = runCLI(t, "shell", "-t", "alpha", "-c", "x", testDevice); code != 2 {
 		t.Fatalf("shell -t with a device: code %d", code)
 	}
 }
@@ -129,23 +129,23 @@ func TestFleetCanaryAndStop(t *testing.T) {
 	startFleet(t)
 
 	// The canary fails: the rest are not started.
-	out, _, code := fleet(t, "shell", "--json", "--canary", "1", "-t", testDevice, "-t", "222", "-t", "333", "-c", "code 2")
+	out, _, code := runCLI(t, "shell", "--json", "--canary", "1", "-t", testDevice, "-t", "222", "-t", "333", "-c", "code 2")
 	rs := ndjson(t, out)
 	if code != exitFleetUnreachable || rs["alpha"]["status"] != "exit_nonzero" || len(rs) != 1 {
 		t.Fatalf("code %d, out %q", code, out)
 	}
 	// The canary passes: everyone runs.
-	out, _, code = fleet(t, "shell", "--json", "--canary", "1", "-t", testDevice, "-t", "222", "-t", "333", "-c", "echo ok")
+	out, _, code = runCLI(t, "shell", "--json", "--canary", "1", "-t", testDevice, "-t", "222", "-t", "333", "-c", "echo ok")
 	if rs = ndjson(t, out); code != 0 || len(rs) != 3 {
 		t.Fatalf("code %d, out %q", code, out)
 	}
 
 	// One at a time, stop once more than 30% failed (the first one).
-	out, errOut, code := fleet(t, "shell", "--json", "--parallel", "1", "--stop-on-fail", "30%", "-t", testDevice, "-t", "222", "-t", "333", "-c", "code 1")
+	out, errOut, code := runCLI(t, "shell", "--json", "--parallel", "1", "--stop-on-fail", "30%", "-t", testDevice, "-t", "222", "-t", "333", "-c", "code 1")
 	if rs = ndjson(t, out); code != exitFleetUnreachable || len(rs) != 1 {
 		t.Fatalf("code %d, out %q, err %q", code, out, errOut)
 	}
-	if _, _, code = fleet(t, "shell", "--stop-on-fail", "lots", "-t", testDevice, "-c", "x"); code != 2 {
+	if _, _, code = runCLI(t, "shell", "--stop-on-fail", "lots", "-t", testDevice, "-c", "x"); code != 2 {
 		t.Fatalf("bad --stop-on-fail: code %d", code)
 	}
 }
@@ -153,14 +153,14 @@ func TestFleetCanaryAndStop(t *testing.T) {
 func TestFleetFiles(t *testing.T) {
 	srv := startFleet(t)
 
-	out, _, code := fleet(t, "ls", "-q", "-t", "alpha", "-t", "beta")
+	out, _, code := runCLI(t, "ls", "-q", "-t", "alpha", "-t", "beta")
 	if code != 0 || !strings.Contains(out, "[alpha] notes.txt") || !strings.Contains(out, "[beta] docs/") {
 		t.Fatalf("code %d, out %q", code, out)
 	}
 
 	// Download from each device into dst/<device>/.
 	dst := t.TempDir()
-	out, _, code = fleet(t, "cp", "-q", "-t", "alpha", "-t", "beta", ":notes.txt", dst)
+	out, _, code = runCLI(t, "cp", "-q", "-t", "alpha", "-t", "beta", ":notes.txt", dst)
 	if code != 0 || !strings.Contains(out, "[beta] :notes.txt: 1 files") {
 		t.Fatalf("code %d, out %q", code, out)
 	}
@@ -169,7 +169,7 @@ func TestFleetFiles(t *testing.T) {
 			t.Fatalf("%s: %q %v", name, b, err)
 		}
 	}
-	_, _, code = fleet(t, "cp", "-q", "-r", "-t", "gamma", ":docs", dst)
+	_, _, code = runCLI(t, "cp", "-q", "-r", "-t", "gamma", ":docs", dst)
 	if b, err := os.ReadFile(filepath.Join(dst, "gamma", "docs", "a.txt")); code != 0 || err != nil || string(b) != "a" {
 		t.Fatalf("code %d: %q %v", code, b, err)
 	}
@@ -177,7 +177,7 @@ func TestFleetFiles(t *testing.T) {
 	// Upload to each device.
 	src := filepath.Join(t.TempDir(), "up.txt")
 	os.WriteFile(src, []byte("uploaded"), 0o644)
-	if _, _, code = fleet(t, "cp", "-q", "-t", "alpha", "-t", "gamma", src, ":/tmp/"); code != 0 {
+	if _, _, code = runCLI(t, "cp", "-q", "-t", "alpha", "-t", "gamma", src, ":/tmp/"); code != 0 {
 		t.Fatalf("upload: code %d", code)
 	}
 	if got, _ := srv.FS.File("/tmp/up.txt"); string(got) != "uploaded" {
@@ -185,17 +185,17 @@ func TestFleetFiles(t *testing.T) {
 	}
 
 	// Both sides local, or a file as the download folder: usage errors.
-	if _, _, code = fleet(t, "cp", "-t", "alpha", src, dst); code != 2 {
+	if _, _, code = runCLI(t, "cp", "-t", "alpha", src, dst); code != 2 {
 		t.Fatalf("cp without :path: code %d", code)
 	}
-	if _, _, code = fleet(t, "cp", "-t", "alpha", ":notes.txt", src); code != 2 {
+	if _, _, code = runCLI(t, "cp", "-t", "alpha", ":notes.txt", src); code != 2 {
 		t.Fatalf("cp into a file: code %d", code)
 	}
 }
 
 func TestFleetOnline(t *testing.T) {
 	startFleet(t)
-	out, errOut, code := fleet(t, "online")
+	out, errOut, code := runCLI(t, "online")
 	if code != 0 || !strings.Contains(errOut, "3 of 4 online") {
 		t.Fatalf("code %d, out %q, err %q", code, out, errOut)
 	}
@@ -203,7 +203,7 @@ func TestFleetOnline(t *testing.T) {
 	if len(lines) != 5 || !strings.HasPrefix(lines[4], "delta") || !strings.Contains(lines[4], "no") {
 		t.Fatalf("out %q", out)
 	}
-	out, _, _ = fleet(t, "online", "--json", "-t", "offline")
+	out, _, _ = runCLI(t, "online", "--json", "-t", "offline")
 	if rs := ndjson(t, out); len(rs) != 1 || rs["delta"]["online"] != false {
 		t.Fatalf("out %q", out)
 	}

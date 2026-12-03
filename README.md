@@ -367,6 +367,11 @@ other programs (rdmcp uses them to manage a fleet):
   config, the address book); `Client.Online` asks the ID servers which
   devices are up (in batches of 5000); `Classify` maps errors to statuses;
   `NewTarget` builds a target from a server profile without a config.
+  `Pool` keeps one terminal and one file session per device between
+  operations (rdcli mcp runs on it).
+- `pkg/fleet`: runs a job on many devices: parallel, canaries, stop after
+  a share failed, a process-wide limit, results in order (rdcli -t runs on
+  it).
 - `pkg/caps`: what a device can do (terminal, files, forwarding, screen),
   from what it announced at login or guessed from inventory data, with a
   reason code for each "no" (`android`, `ios`, `permission-off`,

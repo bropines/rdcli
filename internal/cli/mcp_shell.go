@@ -12,6 +12,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/bropines/rdcli/pkg/rdclient"
 	"github.com/bropines/rdcli/pkg/term"
 )
 
@@ -20,7 +21,7 @@ type mcpShell struct {
 	id     string
 	seq    int
 	dev    *mcpDevice
-	sh     *term.Shell
+	sh     *rdclient.Shell
 	opened time.Time
 
 	mu      sync.Mutex // one call at a time
@@ -29,36 +30,26 @@ type mcpShell struct {
 
 // openShell starts a shell on the device's terminal session, logging in
 // if needed; a dead session is replaced once.
-func (d *mcpDevice) openShell(ctx context.Context) (*term.Shell, error) {
-	o := term.PersistOptions{MaxOutput: d.srv.lim.maxOutput}
-	terms, fresh, err := d.terminals(ctx, false)
+func (d *mcpDevice) openShell(ctx context.Context) (*rdclient.Shell, error) {
+	t, err := d.target(ctx)
 	if err != nil {
 		return nil, err
 	}
-	sh, err := terms.OpenShell(ctx, o)
-	if err != nil && !fresh && errors.Is(err, term.ErrNotRun) && ctx.Err() == nil {
-		d.srv.logf("%s: %v; reconnecting", d.id, err)
-		if terms, _, err = d.terminals(ctx, true); err != nil {
-			return nil, err
-		}
-		sh, err = terms.OpenShell(ctx, o)
-	}
+	sh, err := d.srv.sessions().OpenShell(ctx, t.Target, term.PersistOptions{MaxOutput: d.srv.lim.maxOutput})
 	if err != nil {
 		return nil, err
 	}
-	d.termMu.Lock()
+	d.srv.mu.Lock()
 	d.shells++
-	d.termAt = time.Now()
-	d.termMu.Unlock()
+	d.srv.mu.Unlock()
 	return sh, nil
 }
 
-func (d *mcpDevice) closeShell(sh *term.Shell) {
+func (d *mcpDevice) closeShell(sh *rdclient.Shell) {
 	sh.Close()
-	d.termMu.Lock()
+	d.srv.mu.Lock()
 	d.shells--
-	d.termAt = time.Now()
-	d.termMu.Unlock()
+	d.srv.mu.Unlock()
 }
 
 func (s *mcpServer) shell(id string) (*mcpShell, error) {

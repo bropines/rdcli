@@ -90,6 +90,7 @@ const (
 	ReasonNotAnnounced  Reason = "not-announced"      // the device does not offer it, for no known reason
 	ReasonNotVerified   Reason = "not-verified"       // nobody has tried it yet
 	ReasonAfterLogin    Reason = "after-login"        // known after connecting
+	ReasonNoUser        Reason = "no-user"            // nobody is logged on at the device
 )
 
 // ErrUnsupported: the device cannot do what was asked. Errors from

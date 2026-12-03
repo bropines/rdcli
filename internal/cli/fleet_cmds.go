@@ -14,6 +14,7 @@ import (
 
 	"github.com/bropines/rdcli/pkg/caps"
 	"github.com/bropines/rdcli/pkg/files"
+	"github.com/bropines/rdcli/pkg/fleet"
 	"github.com/bropines/rdcli/pkg/pb"
 	"github.com/bropines/rdcli/pkg/rdclient"
 	"github.com/bropines/rdcli/pkg/selector"
@@ -45,7 +46,7 @@ func fleetExec(ctx context.Context, cf *connFlags, ff *fleetFlags, command strin
 	if err != nil {
 		return err
 	}
-	return ff.run(ctx, cf, devs, func(ctx context.Context, d *fleetDevice) fleetResult {
+	return ff.run(ctx, cf, devs, func(ctx context.Context, d *fleetDevice) fleet.Result {
 		if err := requireGuess(d, caps.Terminal); err != nil {
 			return failResult(err)
 		}
@@ -60,15 +61,15 @@ func fleetExec(ctx context.Context, cf *connFlags, ff *fleetFlags, command strin
 		ectx, cancel := context.WithTimeout(ctx, ff.timeout)
 		defer cancel()
 		res, err := terms.Run(ectx, term.ExecOptions{Command: command, Raw: raw, MaxOutput: maxOutput})
-		r := fleetResult{Output: res.Output, Truncated: res.Truncated}
+		r := fleet.Result{Output: res.Output, Truncated: res.Truncated}
 		switch {
 		case ctx.Err() != nil:
-			r.Status, r.Error = rdclient.StatusCancelled, "cancelled"
+			r.Status, r.Err = rdclient.StatusCancelled, "cancelled"
 		case res.TimedOut || err != nil && ectx.Err() != nil && ctx.Err() == nil:
-			r.Status, r.Error = rdclient.StatusTimeout, fmt.Sprintf("the command did not finish within %s", ff.timeout)
+			r.Status, r.Err = rdclient.StatusTimeout, fmt.Sprintf("the command did not finish within %s", ff.timeout)
 		case err != nil:
 			fr := failResult(err)
-			r.Status, r.Error = fr.Status, fr.Error
+			r.Status, r.Err = fr.Status, fr.Err
 		case !res.ExitKnown:
 			r.Status = rdclient.StatusOK
 		default:
@@ -96,7 +97,7 @@ func fleetLs(ctx context.Context, cf *connFlags, ff *fleetFlags, pos []string, a
 	if err != nil {
 		return err
 	}
-	return ff.run(ctx, cf, devs, func(ctx context.Context, d *fleetDevice) fleetResult {
+	return ff.run(ctx, cf, devs, func(ctx context.Context, d *fleetDevice) fleet.Result {
 		if ff.timeout > 0 {
 			var cancel context.CancelFunc
 			ctx, cancel = context.WithTimeout(ctx, ff.timeout)
@@ -105,7 +106,7 @@ func fleetLs(ctx context.Context, cf *connFlags, ff *fleetFlags, pos []string, a
 		if err := requireGuess(d, caps.Files); err != nil {
 			return failResult(err)
 		}
-		c, done, err := openFiles(ctx, d.t, all)
+		c, done, err := openFiles(ctx, d.t)
 		if err != nil {
 			return failResult(err)
 		}
@@ -116,7 +117,7 @@ func fleetLs(ctx context.Context, cf *connFlags, ff *fleetFlags, pos []string, a
 		}
 		var b strings.Builder
 		formatListing(&b, entries, long)
-		return fleetResult{Status: rdclient.StatusOK, Output: b.String()}
+		return fleet.Result{Status: rdclient.StatusOK, Output: b.String()}
 	})
 }
 
@@ -152,7 +153,7 @@ func fleetCp(ctx context.Context, cf *connFlags, ff *fleetFlags, pos []string, o
 		used[name] = true
 		dirs[d.t.ID] = name
 	}
-	return ff.run(ctx, cf, devs, func(ctx context.Context, d *fleetDevice) fleetResult {
+	return ff.run(ctx, cf, devs, func(ctx context.Context, d *fleetDevice) fleet.Result {
 		if ff.timeout > 0 {
 			var cancel context.CancelFunc
 			ctx, cancel = context.WithTimeout(ctx, ff.timeout)
@@ -161,7 +162,7 @@ func fleetCp(ctx context.Context, cf *connFlags, ff *fleetFlags, pos []string, o
 		if err := requireGuess(d, caps.Files); err != nil {
 			return failResult(err)
 		}
-		c, done, err := openFiles(ctx, d.t, opt.ShowHidden)
+		c, done, err := openFiles(ctx, d.t)
 		if err != nil {
 			return failResult(err)
 		}
@@ -187,11 +188,11 @@ func fleetCp(ctx context.Context, cf *connFlags, ff *fleetFlags, pos []string, o
 				if errors.Is(err, files.ErrIsDirectory) {
 					err = fmt.Errorf("%w (use -r)", err)
 				}
-				return fleetResult{Status: rdclient.Classify(err), Error: humanize(err), Output: strings.Join(lines, "")}
+				return fleet.Result{Status: rdclient.Classify(err), Err: humanize(err), Output: strings.Join(lines, "")}
 			}
 			lines = append(lines, fmt.Sprintf("%s: %d files, %s\n", src, last.FilesDone, humanBytes(last.Done)))
 		}
-		return fleetResult{Status: rdclient.StatusOK, Output: strings.Join(lines, "")}
+		return fleet.Result{Status: rdclient.StatusOK, Output: strings.Join(lines, "")}
 	})
 }
 

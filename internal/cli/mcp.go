@@ -16,7 +16,7 @@ import (
 	"github.com/bropines/rdcli/pkg/config"
 	"github.com/bropines/rdcli/pkg/files"
 	"github.com/bropines/rdcli/pkg/forward"
-	"github.com/bropines/rdcli/pkg/pb"
+	"github.com/bropines/rdcli/pkg/rdclient"
 	"github.com/bropines/rdcli/pkg/term"
 )
 
@@ -139,12 +139,14 @@ func runMCP(ctx context.Context, args []string) error {
 // mcpServer is the state of rdcli mcp: the policy and the sessions kept
 // open between tool calls.
 type mcpServer struct {
-	ctx    context.Context // the server's lifetime: forwards live in it
-	cancel context.CancelFunc
-	cf     connFlags
-	policy *mcpPolicy
-	lim    mcpLimits
-	logw   io.Writer // the audit log: stderr
+	ctx      context.Context // the server's lifetime: forwards live in it
+	cancel   context.CancelFunc
+	cf       connFlags
+	policy   *mcpPolicy
+	lim      mcpLimits
+	logw     io.Writer // the audit log: stderr
+	poolOnce sync.Once
+	pool     *rdclient.Pool // terminal and file sessions kept per device: sessions()
 
 	mu        sync.Mutex
 	devices   map[string]*mcpDevice
@@ -166,6 +168,20 @@ func newMCPServer(ctx context.Context, cf connFlags, pol *mcpPolicy, lim mcpLimi
 	return s
 }
 
+// sessions is the session pool, made on first use (the passwords are read
+// then).
+func (s *mcpServer) sessions() *rdclient.Pool {
+	s.poolOnce.Do(func() {
+		c, err := s.cf.sharedClient()
+		if err != nil {
+			c = &rdclient.Client{} // resolving reports the error
+		}
+		c.ConnectTimeout = mcpConnectTimeout(s.cf.approval)
+		s.pool = &rdclient.Pool{Client: c, Idle: s.lim.idle}
+	})
+	return s.pool
+}
+
 func (s *mcpServer) logf(format string, a ...any) {
 	fmt.Fprint(s.logw, "rdcli mcp: "+term.Sanitize(fmt.Sprintf(format, a...))+"\n")
 }
@@ -174,10 +190,6 @@ func (s *mcpServer) logf(format string, a ...any) {
 func (s *mcpServer) close() {
 	s.cancel()
 	s.mu.Lock()
-	devs := make([]*mcpDevice, 0, len(s.devices))
-	for _, d := range s.devices {
-		devs = append(devs, d)
-	}
 	shells := make([]*mcpShell, 0, len(s.shells))
 	for _, m := range s.shells {
 		shells = append(shells, m)
@@ -193,16 +205,15 @@ func (s *mcpServer) close() {
 	for _, f := range fwds {
 		f.stop()
 	}
-	for _, d := range devs {
-		d.closeAll()
-	}
+	s.sessions().Close()
 	s.wg.Wait()
 }
 
-// janitor closes sessions left unused for lim.idle.
+// janitor closes shells left unused for lim.shellIdle (the pool closes
+// idle sessions itself).
 func (s *mcpServer) janitor() {
 	defer s.wg.Done()
-	tick := time.NewTicker(min(s.lim.idle/4+time.Second, 30*time.Second))
+	tick := time.NewTicker(min(s.lim.shellIdle/4+time.Second, 30*time.Second))
 	defer tick.Stop()
 	for {
 		select {
@@ -210,21 +221,13 @@ func (s *mcpServer) janitor() {
 			return
 		case <-tick.C:
 		}
-		s.mu.Lock()
-		devs := make([]*mcpDevice, 0, len(s.devices))
-		for _, d := range s.devices {
-			devs = append(devs, d)
-		}
-		s.mu.Unlock()
 		s.closeIdleShells()
-		for _, d := range devs {
-			d.closeIdle(s.lim.idle)
-		}
 	}
 }
 
 // device checks the policy and returns the device's state.
 func (s *mcpServer) device(arg string, c capability) (*mcpDevice, error) {
+	s.sessions() // the shared client is set up before any device uses it
 	arg = strings.TrimSpace(arg)
 	if arg == "" {
 		return nil, errors.New("no device given")
@@ -264,35 +267,25 @@ func (p mcpPrompter) Status(msg string) { p.logf("%s", msg) }
 // CanRetry: no second password attempt.
 func (mcpPrompter) CanRetry() bool { return false }
 
-// mcpDevice holds what is open on one device.
+// mcpDevice is one device the agent used; its sessions live in the pool.
 type mcpDevice struct {
 	srv *mcpServer
 	id  string
 
-	tmu sync.Mutex
-	t   *target
-
-	termMu sync.Mutex
-	terms  *term.Terminals
-	termAt time.Time // last use
-	shells int       // open shell sessions on terms
-
-	filesMu sync.Mutex // also serializes file operations
-	files   *files.Client
-	filesUp func()
-	filesAt time.Time
+	tmu    sync.Mutex
+	t      *target
+	shells int // shell_open sessions; s.mu
 }
 
 // target resolves the server and the password sources once; the hash that
-// logs in is reused for later logins (target.connect).
+// logs in is reused for later logins.
 func (d *mcpDevice) target(ctx context.Context) (*target, error) {
 	d.tmu.Lock()
 	defer d.tmu.Unlock()
 	if d.t != nil {
 		return d.t, nil
 	}
-	cf := d.srv.cf
-	t, err := cf.resolve(d.id)
+	t, err := d.srv.cf.resolve(d.id)
 	if err != nil {
 		return nil, err
 	}
@@ -305,173 +298,37 @@ func (d *mcpDevice) target(ctx context.Context) (*target, error) {
 
 // connectCtx bounds a login: a click at the device may take a while.
 func (d *mcpDevice) connectCtx(ctx context.Context) (context.Context, context.CancelFunc) {
-	limit := 45 * time.Second
-	if d.srv.cf.approval {
-		limit = 150 * time.Second
-	}
-	return context.WithTimeout(ctx, limit)
+	return context.WithTimeout(ctx, mcpConnectTimeout(d.srv.cf.approval))
 }
 
-// terminals returns the open terminal session, or logs in for one.
-func (d *mcpDevice) terminals(ctx context.Context, fresh bool) (*term.Terminals, bool, error) {
-	d.termMu.Lock()
-	defer d.termMu.Unlock()
-	d.termAt = time.Now()
-	if d.terms != nil && !fresh {
-		select {
-		case <-d.terms.Done():
-		default:
-			return d.terms, false, nil
-		}
+func mcpConnectTimeout(approval bool) time.Duration {
+	if approval {
+		return 150 * time.Second
 	}
-	if d.terms != nil {
-		d.terms.Close()
-		d.terms = nil
-	}
-	t, err := d.target(ctx)
-	if err != nil {
-		return nil, false, err
-	}
-	cctx, cancel := d.connectCtx(ctx)
-	defer cancel()
-	sess, err := t.connect(cctx, pb.ConnType_TERMINAL, term.LoginFields(term.ShellOptions{}, "", ""), term.LoginErrorCode)
-	if err != nil {
-		return nil, false, err
-	}
-	d.terms = term.NewTerminals(sess)
-	return d.terms, true, nil
+	return 45 * time.Second
 }
 
-// exec runs a command; a reused session that cannot open a terminal is
-// replaced once (the command did not run then).
+// exec runs a command on the device's kept terminal session.
 func (d *mcpDevice) exec(ctx context.Context, o term.ExecOptions) (term.ExecResult, bool, error) {
-	terms, fresh, err := d.terminals(ctx, false)
+	t, err := d.target(ctx)
 	if err != nil {
 		return term.ExecResult{}, false, err
 	}
-	if terms.Windows() && !o.Raw {
-		// The console's screen is no output: a PowerShell session with
-		// markers gives the command's own output and its exit status.
-		if res, err := d.execInShell(ctx, o); !errors.Is(err, errNoShell) {
-			return res, true, err
-		}
+	terms, err := d.srv.sessions().Terminals(ctx, t.Target)
+	if err != nil {
+		return term.ExecResult{}, false, err
 	}
-	res, err := terms.Exec(ctx, o)
-	if err != nil && !fresh && errors.Is(err, term.ErrNotRun) && ctx.Err() == nil {
-		d.srv.logf("%s: %v; reconnecting", d.id, err)
-		if terms, _, err = d.terminals(ctx, true); err != nil {
-			return term.ExecResult{}, false, err
-		}
-		res, err = terms.Exec(ctx, o)
-	}
-	d.termMu.Lock()
-	d.termAt = time.Now()
-	d.termMu.Unlock()
+	res, err := d.srv.sessions().Run(ctx, t.Target, o)
 	return res, terms.Windows(), err
 }
 
-var errNoShell = errors.New("no shell session")
-
-// execInShell runs one command in a shell opened for it.
-func (d *mcpDevice) execInShell(ctx context.Context, o term.ExecOptions) (term.ExecResult, error) {
-	sh, err := d.openShell(ctx)
-	if err != nil {
-		if ctx.Err() != nil {
-			return term.ExecResult{}, err
-		}
-		d.srv.logf("%s: %v; typing the command as is", d.id, err)
-		return term.ExecResult{}, errNoShell
-	}
-	defer d.closeShell(sh)
-	res, err := sh.Run(ctx, o.Command)
-	out := term.ExecResult{Output: res.Output, Truncated: res.Truncated, OutputBytes: int64(len(res.Output)),
-		ExitCode: res.ExitCode, ExitKnown: !res.Running && err == nil, TimedOut: res.Running}
-	return out, err
-}
-
-// withFiles runs fn on the device's file session, opened on first use and
-// kept. A session found dead is replaced once.
+// withFiles runs fn on the device's kept file session.
 func (d *mcpDevice) withFiles(ctx context.Context, fn func(*files.Client) error) error {
-	d.filesMu.Lock()
-	defer d.filesMu.Unlock()
-	defer func() { d.filesAt = time.Now() }()
-	open := func() error {
-		if d.files != nil {
-			d.filesUp()
-			d.files, d.filesUp = nil, nil
-		}
-		t, err := d.target(ctx)
-		if err != nil {
-			return err
-		}
-		cctx, cancel := d.connectCtx(ctx)
-		defer cancel()
-		c, done, err := openFiles(cctx, t, true)
-		if err != nil {
-			return err
-		}
-		d.files, d.filesUp = c, done
-		return nil
+	t, err := d.target(ctx)
+	if err != nil {
+		return err
 	}
-	fresh := false
-	if d.files == nil || isClosed(d.files.Done()) {
-		if err := open(); err != nil {
-			return err
-		}
-		fresh = true
-	}
-	err := fn(d.files)
-	if err != nil && !fresh && errors.Is(err, files.ErrClosed) && ctx.Err() == nil {
-		d.srv.logf("%s: the file session ended; reconnecting", d.id)
-		if err := open(); err != nil {
-			return err
-		}
-		err = fn(d.files)
-	}
-	return err
-}
-
-func isClosed(ch <-chan struct{}) bool {
-	select {
-	case <-ch:
-		return true
-	default:
-		return false
-	}
-}
-
-func (d *mcpDevice) closeIdle(idle time.Duration) {
-	if d.termMu.TryLock() {
-		if d.terms != nil && d.shells == 0 && time.Since(d.termAt) > idle {
-			d.srv.logf("%s: closing the idle terminal session", d.id)
-			d.terms.Close()
-			d.terms = nil
-		}
-		d.termMu.Unlock()
-	}
-	if d.filesMu.TryLock() {
-		if d.files != nil && time.Since(d.filesAt) > idle {
-			d.srv.logf("%s: closing the idle file session", d.id)
-			d.filesUp()
-			d.files, d.filesUp = nil, nil
-		}
-		d.filesMu.Unlock()
-	}
-}
-
-func (d *mcpDevice) closeAll() {
-	d.termMu.Lock()
-	if d.terms != nil {
-		d.terms.Close()
-		d.terms = nil
-	}
-	d.termMu.Unlock()
-	d.filesMu.Lock()
-	if d.files != nil {
-		d.filesUp()
-		d.files, d.filesUp = nil, nil
-	}
-	d.filesMu.Unlock()
+	return d.srv.sessions().WithFiles(ctx, t.Target, fn)
 }
 
 // mcpForward is a port forward opened by forward_open.

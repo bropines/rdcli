@@ -11,6 +11,7 @@ import (
 
 	"github.com/bropines/rdcli/pkg/caps"
 	"github.com/bropines/rdcli/pkg/config"
+	"github.com/bropines/rdcli/pkg/files"
 	"github.com/bropines/rdcli/pkg/pb"
 	"github.com/bropines/rdcli/pkg/peer"
 	"github.com/bropines/rdcli/pkg/rdclient"
@@ -292,5 +293,98 @@ func TestCancel(t *testing.T) {
 			return err
 		})
 		terms.Close()
+	}
+}
+
+func TestPool(t *testing.T) {
+	srv := testpeer.Start(t, testpeer.Options{Password: "pw", Files: map[string]string{"/home/alice/a.txt": "a"}})
+	tg, _ := rdclient.NewTarget("123456789", config.Server{IDServer: srv.IDServer(), Key: srv.Key})
+	p := &rdclient.Pool{Client: &rdclient.Client{Secrets: rdclient.StaticPassword("pw")}, Idle: -1}
+	defer p.Close()
+	logins := func(want int) {
+		t.Helper()
+		if srv.Logins != want {
+			t.Fatalf("%d logins, want %d", srv.Logins, want)
+		}
+	}
+	for _, cmd := range []string{"echo a", "code 3"} {
+		if _, err := p.Run(ctx(t), tg, term.ExecOptions{Command: cmd}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	logins(1)
+	// The link drops: the next command logs in again.
+	terms, _ := p.Terminals(ctx(t), tg)
+	terms.Close()
+	if res, err := p.Run(ctx(t), tg, term.ExecOptions{Command: "echo b"}); err != nil || res.Output != "b\n" {
+		t.Fatalf("%+v %v", res, err)
+	}
+	logins(2)
+
+	for range 2 {
+		if err := p.WithFiles(ctx(t), tg, func(c *files.Client) error {
+			_, err := c.List(ctx(t), "/home/alice", false)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	logins(3)
+
+	// A session with an open shell is never idle.
+	sh, err := p.OpenShell(ctx(t), tg, term.PersistOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.CloseIdle(0)
+	if res, err := sh.Run(ctx(t), "echo in-shell"); err != nil || res.Output != "in-shell\n" {
+		t.Fatalf("%+v %v", res, err)
+	}
+	sh.Close()
+	sh.Close() // twice is fine
+	p.CloseIdle(0)
+	if _, err := p.Run(ctx(t), tg, term.ExecOptions{Command: "echo c"}); err != nil {
+		t.Fatal(err)
+	}
+	logins(4) // a new terminal session; the idle file session was closed
+	if err := p.WithFiles(ctx(t), tg, func(*files.Client) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	logins(5)
+
+	p.Close()
+	if _, err := p.Run(ctx(t), tg, term.ExecOptions{Command: "echo d"}); !errors.Is(err, rdclient.ErrPoolClosed) {
+		t.Fatalf("after Close: %v", err)
+	}
+}
+
+func TestPoolConcurrent(t *testing.T) {
+	srv := testpeer.Start(t, testpeer.Options{Password: "pw", Devices: []string{"222"}})
+	p := &rdclient.Pool{Client: &rdclient.Client{Secrets: rdclient.StaticPassword("pw")}}
+	defer p.Close()
+	var wg sync.WaitGroup
+	errs := make(chan error, 20)
+	for i := range 20 {
+		id := []string{"123456789", "222"}[i%2]
+		tg, _ := rdclient.NewTarget(id, config.Server{IDServer: srv.IDServer(), Key: srv.Key})
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			res, err := p.Run(ctx(t), tg, term.ExecOptions{Command: "echo " + id})
+			if err == nil && res.Output != id+"\n" {
+				err = fmt.Errorf("output %q", res.Output)
+			}
+			errs <- err
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if srv.Logins != 2 {
+		t.Fatalf("%d logins for 2 devices", srv.Logins)
 	}
 }

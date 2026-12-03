@@ -19,6 +19,7 @@ import (
 
 	"github.com/bropines/rdcli/pkg/caps"
 	"github.com/bropines/rdcli/pkg/config"
+	"github.com/bropines/rdcli/pkg/fleet"
 	"github.com/bropines/rdcli/pkg/peer"
 	"github.com/bropines/rdcli/pkg/rdclient"
 	"github.com/bropines/rdcli/pkg/selector"
@@ -109,6 +110,11 @@ func (ff *fleetFlags) selectDevices(ctx context.Context, cf *connFlags) ([]*flee
 		return nil, usagef("--approval needs a person at each device; it does not go with -t/-T")
 	}
 	cf.prompter = fleetPrompter{}
+	c, err := cf.sharedClient()
+	if err != nil {
+		return nil, err
+	}
+	c.ConnectTimeout, c.NoApprovalWait = ff.connectTimeout, true
 	var exprs []*selector.Expr
 	for _, s := range ff.targets {
 		e, err := selector.Parse(s, nil)
@@ -185,8 +191,6 @@ func (ff *fleetFlags) selectDevices(ctx context.Context, cf *connFlags) ([]*flee
 		if err := t.secrets(ctx); err != nil {
 			return nil, err
 		}
-		t.client.ConnectTimeout = ff.connectTimeout
-		t.client.NoApprovalWait = true
 		if t.Alias == "" {
 			t.Alias = sd.Alias
 		}
@@ -334,118 +338,61 @@ func (cf *connFlags) fillOnline(ctx context.Context, devs []*selector.Device) {
 }
 
 // fleetJob works on one device.
-type fleetJob func(ctx context.Context, d *fleetDevice) fleetResult
+type fleetJob func(ctx context.Context, d *fleetDevice) fleet.Result
 
-// run works on the devices and reports; its error carries the exit code.
+// run works on the devices (fleet.Run) and reports; its error carries the
+// exit code.
 func (ff *fleetFlags) run(ctx context.Context, cf *connFlags, devs []*fleetDevice, job fleetJob) error {
-	stopPct := -1.0
+	o := fleet.Options{Parallel: max(ff.parallel, 1), Canary: ff.canary, SkipOffline: ff.skipOffline}
 	if s := strings.TrimSpace(ff.stopOnFail); s != "" {
 		v, err := strconv.ParseFloat(strings.TrimSuffix(s, "%"), 64)
 		if err != nil || v < 0 || v > 100 {
 			return usagef("--stop-on-fail takes a share like 20%%, not %q", s)
 		}
-		stopPct = v
-	}
-	if ff.parallel < 1 {
-		ff.parallel = 1
+		o.StopOnFail = max(v, 1e-9) // 0%: the first failure
 	}
 	// Offline devices are known before connecting.
-	var sel []*selector.Device
+	var unknown []*selector.Device
 	for _, d := range devs {
 		if d.sel.Online == nil {
-			sel = append(sel, d.sel)
+			unknown = append(unknown, d.sel)
 		}
 	}
-	cf.fillOnline(ctx, sel)
-
-	results := make([]fleetResult, len(devs))
+	cf.fillOnline(ctx, unknown)
+	online := map[string]bool{}
+	ts := make([]*rdclient.Target, len(devs))
+	index := make(map[*rdclient.Target]int, len(devs))
 	for i, d := range devs {
-		results[i] = fleetResult{ID: d.t.ID, Alias: d.t.Alias, name: d.name(), Status: rdclient.StatusNotStarted}
+		ts[i], index[d.t.Target] = d.t.Target, i
+		if d.sel.Online != nil {
+			online[d.t.ID] = *d.sel.Online
+		}
 	}
 	out := &fleetOutput{ff: ff}
-	var mu sync.Mutex
-	failed := 0
-	stopped := false
-	runOne := func(i int) {
-		d := devs[i]
-		start := time.Now()
-		var r fleetResult
-		if d.sel.Online != nil && !*d.sel.Online {
-			r = fleetResult{Status: rdclient.StatusOffline, Error: "the device is offline"}
+	rs := fleet.Run(ctx, nil, ts, online, o,
+		func(ctx context.Context, t *rdclient.Target) fleet.Result { return job(ctx, devs[index[t]]) },
+		func(i int, r fleet.Result) { out.device(toFleetResult(devs[i], r)) })
+	results := make([]fleetResult, len(rs))
+	for i, r := range rs {
+		results[i] = toFleetResult(devs[i], r)
+	}
+	if left := fleet.NotStarted(rs); left > 0 && ctx.Err() == nil {
+		canaryFailed := false
+		for _, r := range rs[:min(max(o.Canary, 0), len(rs))] {
+			canaryFailed = canaryFailed || o.Failed(r)
+		}
+		if canaryFailed {
+			cf.logf("a canary device failed: the other %d devices were not started", left)
 		} else {
-			r = job(ctx, d)
+			cf.logf("more than %s%% of the devices failed: the other %d were not started", strings.TrimSuffix(strings.TrimSpace(ff.stopOnFail), "%"), left)
 		}
-		r.ID, r.Alias, r.name = d.t.ID, d.t.Alias, d.name()
-		r.Duration = time.Since(start).Round(10 * time.Millisecond).Seconds()
-		mu.Lock()
-		results[i] = r
-		if r.Status != rdclient.StatusOK && !(r.Status == rdclient.StatusOffline && ff.skipOffline) {
-			failed++
-			if stopPct >= 0 && float64(failed)*100 > stopPct*float64(len(devs)) {
-				stopped = true
-			}
-		}
-		mu.Unlock()
-		out.device(r)
-	}
-	work := func(idx []int) {
-		next := make(chan int)
-		var wg sync.WaitGroup
-		for range min(ff.parallel, len(idx)) {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				for i := range next {
-					mu.Lock()
-					stop := stopped
-					mu.Unlock()
-					if stop || ctx.Err() != nil {
-						continue // stays not_started
-					}
-					runOne(i)
-				}
-			}()
-		}
-		for _, i := range idx {
-			mu.Lock()
-			stop := stopped
-			mu.Unlock()
-			if stop || ctx.Err() != nil {
-				break
-			}
-			next <- i
-		}
-		close(next)
-		wg.Wait()
-	}
-	all := make([]int, len(devs))
-	for i := range all {
-		all[i] = i
-	}
-	n := min(ff.canary, len(devs))
-	if n > 0 {
-		work(all[:n])
-		mu.Lock()
-		canaryFailed := failed > 0
-		mu.Unlock()
-		if !canaryFailed {
-			work(all[n:])
-		} else {
-			cf.logf("a canary device failed: the other %d devices were not started", len(devs)-n)
-		}
-	} else {
-		work(all)
-	}
-	if stopped {
-		left := 0
-		for _, r := range results {
-			if r.Status == rdclient.StatusNotStarted {
-				left++
-			}
-		}
-		cf.logf("more than %s%% of the devices failed: the other %d were not started", strings.TrimSuffix(strings.TrimSpace(ff.stopOnFail), "%"), left)
 	}
 	return out.finish(cf, results)
+}
+
+func toFleetResult(d *fleetDevice, r fleet.Result) fleetResult {
+	return fleetResult{ID: r.ID, Alias: r.Alias, Status: r.Status, ExitCode: r.ExitCode, Output: r.Output, Error: r.Err,
+		Duration: r.Duration.Round(10 * time.Millisecond).Seconds(), Truncated: r.Truncated, name: d.name()}
 }
 
 // fleetOutput prints results as devices finish and the summary at the end.
@@ -597,8 +544,8 @@ func printSummary(out io.Writer, rs []fleetResult) {
 }
 
 // failResult turns an error into a result.
-func failResult(err error) fleetResult {
-	return fleetResult{Status: rdclient.Classify(err), Error: humanize(err)}
+func failResult(err error) fleet.Result {
+	return fleet.Result{Status: rdclient.Classify(err), Err: humanize(err)}
 }
 
 // selectHelp is "rdcli help select".

@@ -377,13 +377,50 @@ func (c *Client) Terminals(ctx context.Context, t *Target) (*term.Terminals, err
 	return term.NewTerminals(s), nil
 }
 
-// Files logs in for a FILE_TRANSFER session.
+// Files logs in for a FILE_TRANSFER session and checks that the device's
+// file service answers. The session keeps itself alive until Close, past
+// ctx. A Windows device with nobody logged on gives an error with
+// caps.ReasonNoUser.
 func (c *Client) Files(ctx context.Context, t *Target) (*files.Client, error) {
-	s, err := c.Dial(ctx, t, FileTransfer())
-	if err != nil {
-		return nil, err
+	// Windows: a session that ends without a transfer (ls) leaves the
+	// connection manager with no client, and it quits; a session opened in
+	// that moment is attached to the quitting process and never answered.
+	// A healthy session gets the device's first listing within about a
+	// second, so short probes find the dead ones fast; the last attempt
+	// waits long, for slow links.
+	const attempts = 4
+	for i := 1; ; i++ {
+		s, err := c.Dial(ctx, t, FileTransfer())
+		if err != nil {
+			return nil, err
+		}
+		if pi := s.PeerInfo; pi != nil && pi.GetUsername() == "" && len(pi.GetWindowsSessions().GetSessions()) == 0 && caps.ParseOS(pi.GetPlatform()) == caps.OSWindows {
+			s.Close("")
+			return nil, &caps.UnsupportedError{Capability: caps.Files, Reason: caps.ReasonNoUser, Why: "no user is logged on at the device; log on there first"}
+		}
+		kctx, cancel := context.WithCancel(context.Background())
+		go s.KeepAlive(kctx, 20*time.Second)
+		fc := files.New(s, c.debugf)
+		go func() { <-fc.Done(); cancel() }()
+		probe := 4 * time.Second
+		if i == attempts {
+			probe = 20 * time.Second
+		}
+		err = fc.Probe(ctx, probe)
+		if err == nil {
+			return fc, nil
+		}
+		fc.Close()
+		if !errors.Is(err, files.ErrTimeout) || i == attempts {
+			return nil, err
+		}
+		c.infof("the device's file service did not answer; reconnecting")
+		select {
+		case <-time.After(500 * time.Millisecond):
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
-	return files.New(s, c.debugf), nil
 }
 
 // Online asks the devices' servers which of them are online now, keyed by

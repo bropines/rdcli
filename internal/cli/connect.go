@@ -87,6 +87,10 @@ type shared struct {
 	pwMu     sync.Mutex
 	pwRead   bool
 	password string
+	// client is the one Client when there is no terminal (prompter set).
+	clientOnce sync.Once
+	client     *rdclient.Client
+	clientErr  error
 }
 
 func (f *connFlags) shared() (*shared, error) {
@@ -114,6 +118,34 @@ func (f *connFlags) override() rdclient.Override {
 	}
 }
 
+// newClient is a Client with the flags' settings.
+func (f *connFlags) newClient(sh *shared) *rdclient.Client {
+	return &rdclient.Client{
+		Config:         sh.store,
+		Books:          &sh.books,
+		Logger:         f.logger(),
+		MyName:         f.myName,
+		Approval:       f.approval,
+		RememberHashes: f.remember,
+	}
+}
+
+// sharedClient is the one Client for every device when there is no
+// terminal (a fleet, rdcli mcp: f.prompter is set).
+func (f *connFlags) sharedClient() (*rdclient.Client, error) {
+	sh, err := f.shared()
+	if err != nil {
+		return nil, err
+	}
+	sh.clientOnce.Do(func() {
+		c := f.newClient(sh)
+		c.Prompter = f.prompter
+		c.Secrets, sh.clientErr = f.secretSource()
+		sh.client = c
+	})
+	return sh.client, sh.clientErr
+}
+
 // resolve finds the server and the device id from flags, env and the
 // config file.
 func (f *connFlags) resolve(peerArg string) (*target, error) {
@@ -121,13 +153,11 @@ func (f *connFlags) resolve(peerArg string) (*target, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := &rdclient.Client{
-		Config:         sh.store,
-		Books:          &sh.books,
-		Logger:         f.logger(),
-		MyName:         f.myName,
-		Approval:       f.approval,
-		RememberHashes: f.remember,
+	c := f.newClient(sh)
+	if f.prompter != nil {
+		if c, err = f.sharedClient(); err != nil {
+			return nil, err
+		}
 	}
 	rt, err := c.Resolve(peerArg, &rdclient.ResolveOptions{Server: f.server, Override: f.override()})
 	switch {
@@ -137,9 +167,7 @@ func (f *connFlags) resolve(peerArg string) (*target, error) {
 		return nil, err
 	}
 	t := &target{Target: rt, peerID: rt.ID, client: c, flags: f}
-	if f.prompter != nil {
-		c.Prompter = f.prompter
-	} else {
+	if f.prompter == nil {
 		c.Prompter = &console.Prompter{PeerID: rt.ID, Quiet: f.quiet, NoRetry: f.passwordStdin || os.Getenv("RDCLI_PASSWORD") != ""}
 	}
 	return t, nil
@@ -148,9 +176,18 @@ func (f *connFlags) resolve(peerArg string) (*target, error) {
 // secrets sets up the password sources in order: --password-stdin,
 // RDCLI_PASSWORD, the remembered hash, the address book.
 func (t *target) secrets(ctx context.Context) error {
-	f := t.flags
+	if t.flags.sh != nil && t.client == t.flags.sh.client {
+		return nil // the shared client of a fleet or rdcli mcp is set up
+	}
+	src, err := t.flags.secretSource()
+	t.client.Secrets = src
+	return err
+}
+
+// secretSource is the password sources (nil with --approval).
+func (f *connFlags) secretSource() (rdclient.SecretSource, error) {
 	if f.approval {
-		return nil
+		return nil, nil
 	}
 	pw := os.Getenv("RDCLI_PASSWORD")
 	if f.passwordStdin {
@@ -160,7 +197,7 @@ func (t *target) secrets(ctx context.Context) error {
 			p, err := console.ReadPasswordStdin()
 			if err != nil {
 				sh.pwMu.Unlock()
-				return err
+				return nil, err
 			}
 			sh.password, sh.pwRead = p, true
 		}
@@ -171,8 +208,7 @@ func (t *target) secrets(ctx context.Context) error {
 	if !f.noAB {
 		srcs = append(srcs, rdclient.AddressBook(&f.sh.books))
 	}
-	t.client.Secrets = rdclient.Chain(srcs...)
-	return nil
+	return rdclient.Chain(srcs...), nil
 }
 
 // connect logs in for one session kind.

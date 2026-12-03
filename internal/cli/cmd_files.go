@@ -13,7 +13,6 @@ import (
 
 	"github.com/bropines/rdcli/internal/console"
 	"github.com/bropines/rdcli/pkg/files"
-	"github.com/bropines/rdcli/pkg/pb"
 )
 
 func init() {
@@ -21,50 +20,13 @@ func init() {
 	register("cp", "copy files to or from a device", runCp)
 }
 
-// openFiles logs in for a file-transfer session.
-// A session that gets no answer to its first listing (see files.Probe) is
-// dropped for a new one.
-func openFiles(ctx context.Context, t *target, showHidden bool) (*files.Client, func(), error) {
-	// Windows: a session that ends without a transfer (ls) leaves the
-	// connection manager with no client, and it quits; a session opened in
-	// that moment is attached to the quitting process and never answered.
-	// A healthy session gets the device's first listing within about a
-	// second, so short probes find the dead ones fast; the last attempt
-	// waits long, for slow links.
-	const attempts = 4
-	for i := 1; ; i++ {
-		s, err := t.connect(ctx, pb.ConnType_FILE_TRANSFER, files.LoginFields("", showHidden), files.LoginErrorCode)
-		if err != nil {
-			return nil, nil, err
-		}
-		if pi := s.PeerInfo; pi != nil && pi.GetUsername() == "" && len(pi.GetWindowsSessions().GetSessions()) == 0 {
-			s.Close("")
-			return nil, nil, errors.New("no user is logged on at the remote device; log on there first")
-		}
-		// The session outlives ctx when it is kept (rdcli mcp).
-		kctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-		go s.KeepAlive(kctx, 20*time.Second)
-		c := files.New(s, t.flags.debugf)
-		probe := 4 * time.Second
-		if i == attempts {
-			probe = 20 * time.Second
-		}
-		err = c.Probe(ctx, probe)
-		if err == nil {
-			return c, func() { cancel(); c.Close() }, nil
-		}
-		cancel()
-		c.Close()
-		if !errors.Is(err, files.ErrTimeout) || i == attempts {
-			return nil, nil, err
-		}
-		t.flags.logf("the device's file service did not answer; reconnecting")
-		select {
-		case <-time.After(500 * time.Millisecond):
-		case <-ctx.Done():
-			return nil, nil, ctx.Err()
-		}
+// openFiles logs in for a file-transfer session (rdclient.Client.Files).
+func openFiles(ctx context.Context, t *target) (*files.Client, func(), error) {
+	c, err := t.client.Files(ctx, t.Target)
+	if err != nil {
+		return nil, nil, err
 	}
+	return c, c.Close, nil
 }
 
 func runLs(ctx context.Context, args []string) error {
@@ -94,7 +56,7 @@ func runLs(ctx context.Context, args []string) error {
 	if err := t.secrets(ctx); err != nil {
 		return err
 	}
-	c, done, err := openFiles(ctx, t, *all)
+	c, done, err := openFiles(ctx, t)
 	if err != nil {
 		return err
 	}
@@ -197,7 +159,7 @@ func runCp(ctx context.Context, args []string) error {
 	if err := t.secrets(ctx); err != nil {
 		return err
 	}
-	c, done, err := openFiles(ctx, t, !*noHidden)
+	c, done, err := openFiles(ctx, t)
 	if err != nil {
 		return err
 	}

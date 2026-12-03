@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"time"
 )
@@ -180,7 +181,10 @@ func lockFile(path string) (func(), error) {
 			f.Close()
 			return func() { os.Remove(path) }, nil
 		}
-		if !errors.Is(err, os.ErrExist) {
+		// Windows: a lock file being deleted cannot be created again for a
+		// moment ("Access is denied"); that is the lock still held.
+		pending := runtime.GOOS == "windows" && errors.Is(err, os.ErrPermission)
+		if !errors.Is(err, os.ErrExist) && !pending {
 			// The folder may not exist yet.
 			if mkErr := os.MkdirAll(filepath.Dir(path), 0o700); mkErr != nil || !errors.Is(err, os.ErrNotExist) {
 				return nil, err
@@ -192,6 +196,9 @@ func lockFile(path string) (func(), error) {
 			continue
 		}
 		if time.Now().After(deadline) {
+			if pending {
+				return nil, err
+			}
 			return nil, fmt.Errorf("the config is locked by another process (%s)", path)
 		}
 		time.Sleep(20 * time.Millisecond)
