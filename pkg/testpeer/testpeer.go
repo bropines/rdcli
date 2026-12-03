@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -273,7 +274,7 @@ func (s *Server) serveHbbs(c net.Conn) {
 			s.mu.Lock()
 			s.DialedIDs = append(s.DialedIDs, req.Id)
 			s.mu.Unlock()
-			uuid := fmt.Sprintf("u-%d", time.Now().UnixNano())
+			uuid := fmt.Sprintf("u-%d", uuidSeq.Add(1))
 			go s.runPeer(uuid, req.Id, req.ConnType)
 			r.send(&pb.RendezvousMessage{Union: &pb.RendezvousMessage_RelayResponse{RelayResponse: &pb.RelayResponse{
 				Uuid: uuid, RelayServer: s.hbbr.Addr().String(), Version: "1.5.0",
@@ -858,3 +859,6 @@ func (s *Server) known(id string) bool {
 func (s *Server) offline(id string) bool {
 	return s.o.Offline && id == s.o.PeerID || slices.Contains(s.o.OfflineIDs, id)
 }
+
+// uuidSeq numbers relay sessions (clocks are too coarse for parallel ones).
+var uuidSeq atomic.Int64

@@ -118,6 +118,9 @@ func NewTerminals(s *peer.Session) *Terminals {
 // is there and their exit status is unknown (see ExecResult).
 func (t *Terminals) Windows() bool { return t.windows }
 
+// PeerInfo is what the device announced at login.
+func (t *Terminals) PeerInfo() *pb.PeerInfo { return t.s.PeerInfo }
+
 // Done is closed when the session is gone.
 func (t *Terminals) Done() <-chan struct{} { return t.dead }
 

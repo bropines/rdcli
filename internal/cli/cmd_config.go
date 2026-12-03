@@ -14,6 +14,7 @@ import (
 	"github.com/bropines/rdcli/pkg/api"
 	"github.com/bropines/rdcli/pkg/config"
 	"github.com/bropines/rdcli/pkg/crypto"
+	"github.com/bropines/rdcli/pkg/rdclient"
 )
 
 func init() {
@@ -226,7 +227,7 @@ func runLogin(ctx context.Context, args []string) error {
 	}
 	c := &api.Client{Base: prof.API, ID: prof.MyID, UUID: prof.UUID}
 	u, err := c.Login(ctx, api.LoginOptions{
-		Username: user, Password: password, OS: platformName(), DeviceName: "rdcli (" + hostname() + ")",
+		Username: user, Password: password, OS: rdclient.PlatformName(), DeviceName: "rdcli (" + rdclient.Hostname() + ")",
 		Code: func(kind string, wrong bool) (string, error) {
 			label := "Authenticator code: "
 			if kind == "email" {

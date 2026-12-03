@@ -50,15 +50,15 @@ func TestProfileTokenStaysWithItsServer(t *testing.T) {
 	cfg.Save()
 	f := &connFlags{}
 	tg, err := f.resolve("123")
-	if err != nil || tg.server.Token != "secret" {
-		t.Fatalf("own server: %v %q", err, tg.server.Token)
+	if err != nil || tg.RV.Token != "secret" {
+		t.Fatalf("own server: %v %q", err, tg.RV.Token)
 	}
 	f = &connFlags{idServer: "evil.example.com"}
-	if tg, _ = f.resolve("123"); tg.server.Token != "" {
+	if tg, _ = f.resolve("123"); tg.RV.Token != "" {
 		t.Fatal("the profile token went to another ID server")
 	}
 	f = &connFlags{idServer: "other.example.com", token: "explicit"}
-	if tg, _ = f.resolve("123"); tg.server.Token != "explicit" {
+	if tg, _ = f.resolve("123"); tg.RV.Token != "explicit" {
 		t.Fatal("an explicit token was dropped")
 	}
 }

@@ -2,20 +2,19 @@ package cli
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"flag"
 	"fmt"
+	"log/slog"
 	"os"
 	"strings"
-	"time"
+	"sync"
 
 	"github.com/bropines/rdcli/internal/console"
-	"github.com/bropines/rdcli/pkg/api"
 	"github.com/bropines/rdcli/pkg/config"
 	"github.com/bropines/rdcli/pkg/pb"
 	"github.com/bropines/rdcli/pkg/peer"
-	"github.com/bropines/rdcli/pkg/rendezvous"
+	"github.com/bropines/rdcli/pkg/rdclient"
 	"github.com/bropines/rdcli/pkg/term"
 )
 
@@ -36,6 +35,7 @@ type connFlags struct {
 	quiet         bool
 	// prompter replaces the terminal prompter (rdcli mcp: no terminal).
 	prompter peer.Prompter
+	sh       *shared
 }
 
 func (f *connFlags) register(fs *flag.FlagSet, allowPasswordStdin bool) {
@@ -69,208 +69,138 @@ func (f *connFlags) debugf(format string, a ...any) {
 	}
 }
 
-// target is a resolved connection: server, peer and login secrets.
+// target is a resolved device with the client that connects to it.
 type target struct {
-	cfg        *config.Config
-	serverName string
-	profile    *config.Server
-	server     rendezvous.Server
-	peerID     string
-	password   string
-	hash       []byte
-	// hashFromConfig: hash is the remembered one (rdcli --remember earlier).
-	hashFromConfig bool
-	flags          *connFlags
+	*rdclient.Target
+	peerID string
+	client *rdclient.Client
+	flags  *connFlags
 }
 
-// resolve builds the server settings and the peer id from flags, env and
-// the config file.
-func (f *connFlags) resolve(peerArg string) (*target, error) {
-	cfg, err := config.Load()
-	if err != nil {
-		return nil, err
+// shared is what every connection of a connFlags shares: the config, the
+// address book caches, a password read from stdin.
+type shared struct {
+	once     sync.Once
+	store    *config.Store
+	storeErr error
+	books    rdclient.BookSet
+	pwMu     sync.Mutex
+	pwRead   bool
+	password string
+}
+
+func (f *connFlags) shared() (*shared, error) {
+	if f.sh == nil {
+		f.sh = &shared{}
 	}
-	name, prof, err := cfg.Server(f.server)
-	if err != nil {
-		return nil, err
-	}
-	id, p := cfg.ResolvePeer(peerArg)
-	if p != nil && p.Server != "" && f.server == "" && f.idServer == "" {
-		if n, pr, err := cfg.Server(p.Server); err == nil && pr != nil {
-			name, prof = n, pr
-		}
-	}
-	t := &target{cfg: cfg, serverName: name, profile: prof, peerID: peer.NormalizeID(id), flags: f}
-	if prof != nil {
-		t.server = rendezvous.Server{IDServer: prof.IDServer, Relay: prof.Relay, Key: prof.Key, Token: prof.Token, Insecure: prof.Insecure}
-	}
-	pick := func(dst *string, flagVal, env string) {
+	f.sh.once.Do(func() { f.sh.store, f.sh.storeErr = config.Open("") })
+	return f.sh, f.sh.storeErr
+}
+
+// override is the server settings from flags and the environment.
+func (f *connFlags) override() rdclient.Override {
+	pick := func(flagVal, env string) string {
 		if flagVal != "" {
-			*dst = flagVal
-		} else if v := os.Getenv(env); v != "" {
-			*dst = v
+			return flagVal
 		}
+		return os.Getenv(env)
 	}
-	profileID := t.server.IDServer
-	pick(&t.server.IDServer, f.idServer, "RDCLI_ID_SERVER")
-	// The profile's token belongs to the profile's server: never hand it to
-	// another ID server named on the command line or in the environment.
-	if t.server.IDServer != profileID {
-		t.server.Token = ""
+	return rdclient.Override{
+		IDServer: pick(f.idServer, "RDCLI_ID_SERVER"),
+		Relay:    pick(f.relay, "RDCLI_RELAY"),
+		Key:      pick(f.key, "RDCLI_KEY"),
+		Token:    pick(f.token, "RDCLI_TOKEN"),
+		Insecure: f.insecure,
 	}
-	pick(&t.server.Relay, f.relay, "RDCLI_RELAY")
-	pick(&t.server.Key, f.key, "RDCLI_KEY")
-	pick(&t.server.Token, f.token, "RDCLI_TOKEN")
-	t.server.Insecure = t.server.Insecure || f.insecure
-	if t.server.IDServer == "" {
-		return nil, usagef("no server configured: run rdcli server import (from an installed RustDesk) or rdcli server add, or pass --id-server and --key")
+}
+
+// resolve finds the server and the device id from flags, env and the
+// config file.
+func (f *connFlags) resolve(peerArg string) (*target, error) {
+	sh, err := f.shared()
+	if err != nil {
+		return nil, err
 	}
-	if t.server.Key == "" {
-		return nil, usagef("no server key: rdcli refuses to connect without it (the device's identity could not be verified); pass --key or set it in the profile")
+	c := &rdclient.Client{
+		Config:         sh.store,
+		Books:          &sh.books,
+		Logger:         f.logger(),
+		MyName:         f.myName,
+		Approval:       f.approval,
+		RememberHashes: f.remember,
 	}
-	if t.peerID == "" {
-		return nil, usagef("missing device id")
+	rt, err := c.Resolve(peerArg, &rdclient.ResolveOptions{Server: f.server, Override: f.override()})
+	switch {
+	case errors.Is(err, rdclient.ErrNoServer), errors.Is(err, rdclient.ErrNoKey), errors.Is(err, rdclient.ErrNoDevice):
+		return nil, usagef("%s", err.Error())
+	case err != nil:
+		return nil, err
+	}
+	t := &target{Target: rt, peerID: rt.ID, client: c, flags: f}
+	if f.prompter != nil {
+		c.Prompter = f.prompter
+	} else {
+		c.Prompter = &console.Prompter{PeerID: rt.ID, Quiet: f.quiet, NoRetry: f.passwordStdin || os.Getenv("RDCLI_PASSWORD") != ""}
 	}
 	return t, nil
 }
 
-// secrets gathers the password sources in order: --password-stdin,
+// secrets sets up the password sources in order: --password-stdin,
 // RDCLI_PASSWORD, the remembered hash, the address book.
 func (t *target) secrets(ctx context.Context) error {
 	f := t.flags
 	if f.approval {
 		return nil
 	}
+	pw := os.Getenv("RDCLI_PASSWORD")
 	if f.passwordStdin {
-		pw, err := console.ReadPasswordStdin()
-		if err != nil {
-			return err
-		}
-		t.password = pw
-		return nil
-	}
-	if pw := os.Getenv("RDCLI_PASSWORD"); pw != "" {
-		t.password = pw
-		return nil
-	}
-	if h := t.cfg.RememberedHash(t.peerID); h != nil {
-		t.hashFromConfig = true
-		t.hash = h
-		return nil
-	}
-	if f.noAB || t.profile == nil || t.profile.API == "" || t.server.Token == "" {
-		return nil
-	}
-	c := t.apiClient()
-	actx, cancel := context.WithTimeout(ctx, 8*time.Second)
-	defer cancel()
-	peers, err := c.AllPeers(actx)
-	if err != nil {
-		f.debugf("address book: %v", err)
-	}
-	for _, p := range peers {
-		if p.ID != t.peerID {
-			continue
-		}
-		if p.Hash != "" {
-			if h, err := base64.StdEncoding.DecodeString(p.Hash); err == nil && len(h) == 32 {
-				t.hash = h
+		sh := f.sh
+		sh.pwMu.Lock()
+		if !sh.pwRead {
+			p, err := console.ReadPasswordStdin()
+			if err != nil {
+				sh.pwMu.Unlock()
+				return err
 			}
+			sh.password, sh.pwRead = p, true
 		}
-		if p.Password != "" {
-			t.password = p.Password
-		}
-		if t.hash != nil || t.password != "" {
-			f.debugf("using the password from address book %q", p.Book)
-			break
-		}
+		pw = sh.password
+		sh.pwMu.Unlock()
 	}
+	srcs := []rdclient.SecretSource{rdclient.StaticPassword(pw), rdclient.Remembered(f.sh.store)}
+	if !f.noAB {
+		srcs = append(srcs, rdclient.AddressBook(&f.sh.books))
+	}
+	t.client.Secrets = rdclient.Chain(srcs...)
 	return nil
-}
-
-func (t *target) apiClient() *api.Client {
-	c := &api.Client{Token: t.server.Token}
-	if t.profile != nil {
-		c.Base, c.ID, c.UUID = t.profile.API, t.profile.MyID, t.profile.UUID
-	}
-	return c
-}
-
-func (t *target) myName() string {
-	if t.flags.myName != "" {
-		return t.flags.myName
-	}
-	if h := hostname(); h != "" {
-		return "rdcli (" + h + ")"
-	}
-	return "rdcli"
-}
-
-func (t *target) myID() string {
-	if t.profile != nil && t.profile.MyID != "" {
-		return t.profile.MyID
-	}
-	return "rdcli"
 }
 
 // connect logs in for one session kind.
 func (t *target) connect(ctx context.Context, connType pb.ConnType, login func(*pb.LoginRequest), loginCode func(string) peer.Code) (*peer.Session, error) {
-	f := t.flags
-	var prompter peer.Prompter = f.prompter
-	if prompter == nil {
-		tp := &console.Prompter{PeerID: t.peerID, Quiet: f.quiet}
-		if f.passwordStdin || os.Getenv("RDCLI_PASSWORD") != "" {
-			tp.NoRetry = true
-		}
-		prompter = tp
-	}
-	f.debugf("connecting to %s via %s", t.peerID, t.server.IDServer)
-	s, err := peer.Connect(ctx, peer.Options{
-		Server:          t.server,
-		PeerID:          t.peerID,
-		ConnType:        connType,
-		Login:           login,
-		Password:        t.password,
-		RememberedHash:  t.hash,
-		RequestApproval: f.approval,
-		Prompter:        prompter,
-		MyID:            t.myID(),
-		MyName:          t.myName(),
-		MyPlatform:      platformName(),
-		LoginErrorCode:  loginCode,
-		Debugf:          f.debugf,
-	})
-	if err != nil {
-		var pe *peer.Error
-		if t.hash != nil && errors.As(err, &pe) && pe.Code == peer.CodeWrongPassword && t.cfg.Forget(t.peerID) {
-			t.cfg.Save()
-			f.logf("the remembered password no longer works and was forgotten")
-		}
-		return nil, err
-	}
-	if pi := s.PeerInfo; pi != nil {
-		f.debugf("logged in to %s@%s (%s, RustDesk %s, key exchange v%d)", pi.GetUsername(), pi.GetHostname(), pi.GetPlatform(), pi.GetVersion(), s.KxVersion)
-	}
-	// Later logins (legacy forwarding, a new tunnel) reuse what worked.
-	if s.Hash != nil {
-		t.hash = append([]byte(nil), s.Hash...)
-		t.password = ""
-		// A password remembered earlier that was just replaced at the prompt
-		// is updated too: the user chose to remember this device.
-		if old := t.cfg.RememberedHash(t.peerID); t.hashFromConfig && old != nil && string(old) != string(s.Hash) {
-			f.remember = true
-		}
-		if f.remember {
-			t.cfg.Remember(t.peerID, t.serverName, s.Hash)
-			if err := t.cfg.Save(); err != nil {
-				f.logf("cannot save the password: %v", err)
-			} else {
-				f.debugf("password remembered in %s", t.cfg.File())
-			}
-		}
-	}
-	return s, nil
+	return t.client.Dial(ctx, t.Target, rdclient.Kind{ConnType: connType, Login: login, LoginErrorCode: loginCode})
 }
+
+// logger sends rdclient's messages where logf and debugf write.
+func (f *connFlags) logger() *slog.Logger {
+	return slog.New(stderrHandler{f})
+}
+
+type stderrHandler struct{ f *connFlags }
+
+func (h stderrHandler) Enabled(_ context.Context, l slog.Level) bool {
+	if l < slog.LevelInfo {
+		return h.f.verbose
+	}
+	return !h.f.quiet || l >= slog.LevelError
+}
+
+func (h stderrHandler) Handle(_ context.Context, r slog.Record) error {
+	fmt.Fprint(os.Stderr, "rdcli: "+term.Sanitize(r.Message)+"\r\n")
+	return nil
+}
+
+func (h stderrHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
+func (h stderrHandler) WithGroup(string) slog.Handler      { return h }
 
 func splitPeerPath(arg string) (peerPart, path string, remote bool) {
 	// Windows local paths have a drive letter: C:\x is local.

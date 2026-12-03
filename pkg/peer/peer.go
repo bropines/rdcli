@@ -101,6 +101,9 @@ type Options struct {
 	MyName          string
 	MyPlatform      string
 	Version         string
+	// RendezvousTimeout bounds the wait for the device's answer at hbbs
+	// (default 20 s).
+	RendezvousTimeout time.Duration
 	// LoginErrorCode maps a refusal the dialogue cannot handle to a code.
 	LoginErrorCode func(msg string) Code
 	// Debugf, when set, receives protocol traces.
@@ -153,7 +156,7 @@ func Connect(ctx context.Context, o Options) (*Session, error) {
 	}
 	o.debug("rendezvous with %s for %s", wire.Redact(o.Server.IDServer), o.PeerID)
 	ticket, err := rendezvous.RequestRelay(ctx, rendezvous.Request{
-		Server: o.Server, PeerID: o.PeerID, ConnType: o.ConnType, Version: o.Version,
+		Server: o.Server, PeerID: o.PeerID, ConnType: o.ConnType, Version: o.Version, Timeout: o.RendezvousTimeout,
 	})
 	if err != nil {
 		return nil, err
@@ -188,7 +191,11 @@ func Connect(ctx context.Context, o Options) (*Session, error) {
 
 func wrapCtx(ctx context.Context, err error) error {
 	if ctx.Err() != nil {
-		return fail(CodeCancelled, "cancelled")
+		msg := "cancelled"
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			msg = "timed out"
+		}
+		return &Error{Code: CodeCancelled, Msg: msg, Err: ctx.Err()}
 	}
 	return err
 }

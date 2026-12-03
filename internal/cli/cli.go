@@ -9,9 +9,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
-	"runtime"
 	"sort"
-	"strings"
 	"syscall"
 
 	"github.com/bropines/rdcli/internal/console"
@@ -184,25 +182,4 @@ func newFlagSet(name, usage string) *flag.FlagSet {
 		fs.PrintDefaults()
 	}
 	return fs
-}
-
-func platformName() string {
-	switch runtime.GOOS {
-	case "windows":
-		return "Windows"
-	case "darwin":
-		return "Mac OS"
-	case "android":
-		return "Android"
-	default:
-		return "Linux"
-	}
-}
-
-func hostname() string {
-	h, _ := os.Hostname()
-	if i := strings.IndexByte(h, '.'); i > 0 {
-		h = h[:i]
-	}
-	return h
 }
