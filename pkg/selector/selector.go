@@ -31,7 +31,7 @@ import (
 type Device struct {
 	ID, Alias, Hostname, User string
 	// OS is the family: windows, linux, macos, android, ios (see
-	// rdclient.ParseOS); Platform is RustDesk's name for it.
+	// caps.ParseOS); Platform is RustDesk's name for it.
 	OS, Platform string
 	Version      string // RustDesk version
 	Note         string

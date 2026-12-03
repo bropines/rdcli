@@ -9,9 +9,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bropines/rdcli/pkg/caps"
 	"github.com/bropines/rdcli/pkg/config"
+	"github.com/bropines/rdcli/pkg/pb"
 	"github.com/bropines/rdcli/pkg/peer"
 	"github.com/bropines/rdcli/pkg/rdclient"
+	"github.com/bropines/rdcli/pkg/term"
 	"github.com/bropines/rdcli/pkg/testpeer"
 )
 
@@ -63,10 +66,10 @@ func TestDialRemembersAndForgets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	caps := rdclient.CapabilitiesOf(terms.PeerInfo())
+	cp := caps.FromPeerInfo(terms.PeerInfo(), pb.ConnType_TERMINAL)
 	terms.Close()
-	if caps.OS != rdclient.OSLinux || caps.Of(rdclient.CapTerminal) != rdclient.Supported || caps.Of(rdclient.CapForwardMux) != rdclient.Unsupported {
-		t.Fatalf("capabilities %+v", caps)
+	if cp.OS != caps.OSLinux || cp.Of(caps.Terminal) != caps.Supported || cp.Of(caps.ForwardMux) != caps.Unsupported {
+		t.Fatalf("capabilities %+v", cp)
 	}
 	h := st.Get().RememberedHash("123456789")
 	if len(h) != 32 {
@@ -183,21 +186,111 @@ func TestResolveErrors(t *testing.T) {
 	}
 }
 
-func TestGuessCapabilities(t *testing.T) {
-	a := rdclient.GuessCapabilities("Android", "1.4.2")
-	if a.Of(rdclient.CapTerminal) != rdclient.Unsupported || a.Of(rdclient.CapFiles) != rdclient.Supported ||
-		!errors.Is(a.Require(rdclient.CapTerminal), rdclient.ErrUnsupported) || rdclient.Classify(a.Require(rdclient.CapTerminal)) != rdclient.StatusUnsupported {
-		t.Fatalf("android %+v", a)
+func TestNewTargetAndRefusals(t *testing.T) {
+	srv := testpeer.Start(t, testpeer.Options{Password: "pw", Denied: []pb.ConnType{pb.ConnType_TERMINAL}})
+	tg, err := rdclient.NewTarget("123 456 789", config.Server{IDServer: srv.IDServer(), Key: srv.Key})
+	if err != nil || tg.ID != "123456789" {
+		t.Fatalf("NewTarget: %+v %v", tg, err)
 	}
-	w := rdclient.GuessCapabilities("Windows", "1.3.9")
-	if w.Of(rdclient.CapTerminal) != rdclient.Unsupported || w.Of(rdclient.CapForwardMux) != rdclient.Unsupported {
-		t.Fatalf("old windows %+v", w)
+	if _, err := rdclient.NewTarget("1", config.Server{IDServer: "x"}); !errors.Is(err, rdclient.ErrNoKey) {
+		t.Fatalf("no key: %v", err)
 	}
-	m := rdclient.GuessCapabilities("Mac OS", "")
-	if m.OS != rdclient.OSMacOS || m.Of(rdclient.CapTerminal) != rdclient.Unknown || m.Require(rdclient.CapTerminal) != nil {
-		t.Fatalf("mac %+v", m)
+	c := &rdclient.Client{Secrets: rdclient.StaticPassword("pw")}
+
+	// Files work without a config.
+	fc, err := c.Files(ctx(t), tg)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if rdclient.CompareVersions("1.10.0", "1.9") != 1 || rdclient.CompareVersions("1.4.1-beta", "1.4.1") != 0 {
-		t.Fatal("versions")
+	fc.Close()
+
+	// The terminal permission is off: unsupported, with the reason.
+	_, err = c.Terminals(ctx(t), tg)
+	var ue *caps.UnsupportedError
+	if rdclient.Classify(err) != rdclient.StatusUnsupported || !errors.As(err, &ue) || ue.Reason != caps.ReasonPermissionOff || ue.Capability != caps.Terminal {
+		t.Fatalf("permission off: %v (%s)", err, rdclient.Classify(err))
+	}
+	var pe *peer.Error
+	if !errors.As(err, &pe) {
+		t.Fatalf("the peer error is lost: %v", err)
+	}
+}
+
+func TestApprovalStatuses(t *testing.T) {
+	// No permanent password and nobody to wait for.
+	srv := testpeer.Start(t, testpeer.Options{Password: "pw", ClickOnly: true, ApproveAfter: time.Second})
+	tg, _ := rdclient.NewTarget("123456789", config.Server{IDServer: srv.IDServer(), Key: srv.Key})
+	c := &rdclient.Client{Secrets: rdclient.StaticPassword("pw"), NoApprovalWait: true}
+	start := time.Now()
+	if _, err := c.Files(ctx(t), tg); rdclient.Classify(err) != rdclient.StatusApprovalRequired || time.Since(start) > 900*time.Millisecond {
+		t.Fatalf("approval required: %v (%s) after %s", err, rdclient.Classify(err), time.Since(start))
+	}
+	// Waiting, the person accepts.
+	c = &rdclient.Client{Secrets: rdclient.StaticPassword("pw")}
+	fc, err := c.Files(ctx(t), tg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fc.Close()
+
+	// The person refuses.
+	srv = testpeer.Start(t, testpeer.Options{Password: "pw", ClickOnly: true, Decline: true})
+	tg, _ = rdclient.NewTarget("123456789", config.Server{IDServer: srv.IDServer(), Key: srv.Key})
+	if _, err := c.Files(ctx(t), tg); rdclient.Classify(err) != rdclient.StatusDeclined {
+		t.Fatalf("declined: %v (%s)", err, rdclient.Classify(err))
+	}
+}
+
+func TestSessionCapabilities(t *testing.T) {
+	srv := testpeer.Start(t, testpeer.Options{Password: "pw"})
+	tg, _ := rdclient.NewTarget("123456789", config.Server{IDServer: srv.IDServer(), Key: srv.Key})
+	c := &rdclient.Client{Secrets: rdclient.StaticPassword("pw")}
+	s, err := c.Dial(ctx(t), tg, rdclient.FileTransfer())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close("")
+	cp := rdclient.SessionCapabilities(s, pb.ConnType_FILE_TRANSFER)
+	if cp.Unattended != caps.Supported || cp.Of(caps.Terminal) != caps.Supported || cp.Username != "alice" {
+		t.Fatalf("%+v", cp)
+	}
+}
+
+// TestCancel: cancelling ctx ends a login, a command and a Windows command
+// promptly.
+func TestCancel(t *testing.T) {
+	quick := func(name string, f func(ctx context.Context) error) {
+		t.Helper()
+		c, cancel := context.WithCancel(context.Background())
+		time.AfterFunc(200*time.Millisecond, cancel)
+		start := time.Now()
+		err := f(c)
+		if d := time.Since(start); d > 3*time.Second || err == nil {
+			t.Fatalf("%s: %v after %s", name, err, d)
+		}
+		if st := rdclient.Classify(err); st != rdclient.StatusCancelled && st != rdclient.StatusTimeout {
+			t.Fatalf("%s: %v (%s)", name, err, st)
+		}
+	}
+	srv := testpeer.Start(t, testpeer.Options{Password: "pw", ClickOnly: true, ApproveAfter: 20 * time.Second})
+	tg, _ := rdclient.NewTarget("123456789", config.Server{IDServer: srv.IDServer(), Key: srv.Key})
+	c := &rdclient.Client{Secrets: rdclient.StaticPassword("pw")}
+	quick("login", func(ctx context.Context) error { _, err := c.Files(ctx, tg); return err })
+
+	for _, platform := range []string{"Linux", "Windows"} {
+		srv := testpeer.Start(t, testpeer.Options{Password: "pw", Platform: platform})
+		tg, _ := rdclient.NewTarget("123456789", config.Server{IDServer: srv.IDServer(), Key: srv.Key})
+		terms, err := c.Terminals(ctx(t), tg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		quick(platform+" command", func(ctx context.Context) error {
+			res, err := terms.Run(ctx, term.ExecOptions{Command: "sleep"})
+			if err == nil && res.TimedOut {
+				err = ctx.Err()
+			}
+			return err
+		})
+		terms.Close()
 	}
 }

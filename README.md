@@ -194,8 +194,11 @@ rdcli cp -t 'tag:kiosk' :/var/log/kiosk.log ./logs    # into ./logs/<device>/
   succeeded; `--stop-on-fail 20%` starts no more devices once that share has
   failed.
 - Statuses: `ok`, `exit_nonzero`, `offline`, `auth_failed`, `denied`,
+  `declined` (the person at the device refused), `approval_required` (the
+  device has no permanent password: rdcli does not wait for a person here),
   `timeout`, `connect_error`, `unsupported` (an Android device has no
-  terminal, for example: a status, not a crash), `not_started`, `error`.
+  terminal, or the permission is off: a status, not a crash), `cancelled`,
+  `not_started`, `error`.
 - The password is `RDCLI_PASSWORD`, a remembered hash or the address book, per
   device; rdcli never asks for one interactively here. On the remote side of
   `cp` and `ls`, `:path` is on every device; a relative path starts at the
@@ -363,7 +366,11 @@ other programs (rdmcp uses them to manage a fleet):
   chain of secret sources (a fixed password, hashes remembered in the
   config, the address book); `Client.Online` asks the ID servers which
   devices are up (in batches of 5000); `Classify` maps errors to statuses;
-  `CapabilitiesOf` / `GuessCapabilities` say what a device can do.
+  `NewTarget` builds a target from a server profile without a config.
+- `pkg/caps`: what a device can do (terminal, files, forwarding, screen),
+  from what it announced at login or guessed from inventory data, with a
+  reason code for each "no" (`android`, `ios`, `permission-off`,
+  `conpty-unsupported`, `wayland-login`, `headless-linux`, ...).
 - `pkg/selector`: the `-t` selector language, with room for a program's own
   keys.
 - `pkg/config`: the config file, safe to update from several processes;

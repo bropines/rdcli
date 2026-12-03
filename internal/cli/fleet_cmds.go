@@ -12,7 +12,9 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/bropines/rdcli/pkg/caps"
 	"github.com/bropines/rdcli/pkg/files"
+	"github.com/bropines/rdcli/pkg/pb"
 	"github.com/bropines/rdcli/pkg/rdclient"
 	"github.com/bropines/rdcli/pkg/selector"
 	"github.com/bropines/rdcli/pkg/term"
@@ -24,11 +26,11 @@ func init() {
 
 // requireGuess: a device the inventory knows to have no terminal is not
 // even dialled.
-func requireGuess(d *fleetDevice, cp rdclient.Capability) error {
+func requireGuess(d *fleetDevice, cp caps.Capability) error {
 	if d.sel.Platform == "" && d.sel.Version == "" {
 		return nil
 	}
-	return rdclient.GuessCapabilities(d.sel.Platform, d.sel.Version).Require(cp)
+	return caps.Guess(d.sel.Platform, d.sel.Version).Require(cp)
 }
 
 // fleetExec runs a command on each device (rdcli shell -t ... -c).
@@ -44,7 +46,7 @@ func fleetExec(ctx context.Context, cf *connFlags, ff *fleetFlags, command strin
 		return err
 	}
 	return ff.run(ctx, cf, devs, func(ctx context.Context, d *fleetDevice) fleetResult {
-		if err := requireGuess(d, rdclient.CapTerminal); err != nil {
+		if err := requireGuess(d, caps.Terminal); err != nil {
 			return failResult(err)
 		}
 		terms, err := d.t.client.Terminals(ctx, d.t.Target)
@@ -52,7 +54,7 @@ func fleetExec(ctx context.Context, cf *connFlags, ff *fleetFlags, command strin
 			return failResult(err)
 		}
 		defer terms.Close()
-		if err := rdclient.CapabilitiesOf(terms.PeerInfo()).Require(rdclient.CapTerminal); err != nil {
+		if err := caps.FromPeerInfo(terms.PeerInfo(), pb.ConnType_TERMINAL).Require(caps.Terminal); err != nil {
 			return failResult(err)
 		}
 		ectx, cancel := context.WithTimeout(ctx, ff.timeout)
@@ -60,6 +62,8 @@ func fleetExec(ctx context.Context, cf *connFlags, ff *fleetFlags, command strin
 		res, err := terms.Run(ectx, term.ExecOptions{Command: command, Raw: raw, MaxOutput: maxOutput})
 		r := fleetResult{Output: res.Output, Truncated: res.Truncated}
 		switch {
+		case ctx.Err() != nil:
+			r.Status, r.Error = rdclient.StatusCancelled, "cancelled"
 		case res.TimedOut || err != nil && ectx.Err() != nil && ctx.Err() == nil:
 			r.Status, r.Error = rdclient.StatusTimeout, fmt.Sprintf("the command did not finish within %s", ff.timeout)
 		case err != nil:
@@ -97,6 +101,9 @@ func fleetLs(ctx context.Context, cf *connFlags, ff *fleetFlags, pos []string, a
 			var cancel context.CancelFunc
 			ctx, cancel = context.WithTimeout(ctx, ff.timeout)
 			defer cancel()
+		}
+		if err := requireGuess(d, caps.Files); err != nil {
+			return failResult(err)
 		}
 		c, done, err := openFiles(ctx, d.t, all)
 		if err != nil {
@@ -150,6 +157,9 @@ func fleetCp(ctx context.Context, cf *connFlags, ff *fleetFlags, pos []string, o
 			var cancel context.CancelFunc
 			ctx, cancel = context.WithTimeout(ctx, ff.timeout)
 			defer cancel()
+		}
+		if err := requireGuess(d, caps.Files); err != nil {
+			return failResult(err)
 		}
 		c, done, err := openFiles(ctx, d.t, opt.ShowHidden)
 		if err != nil {

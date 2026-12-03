@@ -17,6 +17,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/bropines/rdcli/pkg/caps"
 	"github.com/bropines/rdcli/pkg/config"
 	"github.com/bropines/rdcli/pkg/peer"
 	"github.com/bropines/rdcli/pkg/rdclient"
@@ -185,6 +186,7 @@ func (ff *fleetFlags) selectDevices(ctx context.Context, cf *connFlags) ([]*flee
 			return nil, err
 		}
 		t.client.ConnectTimeout = ff.connectTimeout
+		t.client.NoApprovalWait = true
 		if t.Alias == "" {
 			t.Alias = sd.Alias
 		}
@@ -284,7 +286,7 @@ func (cf *connFlags) addBooks(ctx context.Context, sh *shared, cfg *config.Confi
 			d.User = p.Username
 		}
 		if d.Platform == "" {
-			d.Platform, d.OS = p.Platform, string(rdclient.ParseOS(p.Platform))
+			d.Platform, d.OS = p.Platform, string(caps.ParseOS(p.Platform))
 		}
 		if d.Note == "" {
 			d.Note = p.Note
@@ -624,6 +626,6 @@ Each device gets "[name] " in front of its lines and a summary at the end
 
 Exit code: 0 all succeeded; 1 a command failed somewhere (exit code not 0,
 or an error on the device); 3 a device could not be reached or could not do
-it (offline, wrong password, timed out, no terminal, not started); 2 bad
+it (offline, wrong password, refused, timed out, no terminal, not started); 2 bad
 command line.
 `

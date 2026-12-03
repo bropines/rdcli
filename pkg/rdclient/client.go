@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/bropines/rdcli/pkg/caps"
 	"github.com/bropines/rdcli/pkg/config"
 	"github.com/bropines/rdcli/pkg/files"
 	"github.com/bropines/rdcli/pkg/forward"
@@ -44,6 +45,10 @@ type Client struct {
 	MyName string
 	// Approval sends no password: the person at the device accepts.
 	Approval bool
+	// NoApprovalWait fails a login with peer.CodeApprovalRequired
+	// (StatusApprovalRequired) when the device has no permanent password,
+	// instead of waiting for a person to accept (fleets: nobody is there).
+	NoApprovalWait bool
 	// Prompter asks a person for a password or 2FA code (nil: nobody to ask).
 	Prompter peer.Prompter
 	// RememberHashes saves the hash that worked in Config (rdcli
@@ -193,6 +198,35 @@ func (c *Client) Resolve(device string, o *ResolveOptions) (*Target, error) {
 	return t, nil
 }
 
+// NewTarget makes a Target from a server profile, without a config:
+// for programs that keep the servers themselves. The profile's token
+// goes to its own ID server only, as with Resolve.
+func NewTarget(id string, profile config.Server) (*Target, error) {
+	p := profile
+	t := &Target{ID: peer.NormalizeID(id), Profile: &p,
+		RV: rendezvous.Server{IDServer: p.IDServer, Relay: p.Relay, Key: p.Key, Token: p.Token, Insecure: p.Insecure}}
+	switch {
+	case t.RV.IDServer == "":
+		return nil, ErrNoServer
+	case t.RV.Key == "":
+		return nil, ErrNoKey
+	case t.ID == "":
+		return nil, ErrNoDevice
+	}
+	return t, nil
+}
+
+// SessionCapabilities is what a logged-in device can do (caps.FromPeerInfo)
+// plus whether the login needed a person: Unattended is Supported after a
+// password or hash login, Unknown after an approval.
+func SessionCapabilities(s *peer.Session, ct pb.ConnType) caps.Capabilities {
+	c := caps.FromPeerInfo(s.PeerInfo, ct)
+	if s.Hash != nil {
+		c.Unattended = caps.Supported
+	}
+	return c
+}
+
 // Name is how to call the device in messages: its alias, else its ID.
 func (t *Target) Name() string {
 	if t.Alias != "" {
@@ -260,6 +294,7 @@ func (c *Client) Dial(ctx context.Context, t *Target, k Kind) (*peer.Session, er
 		Password:          sec.Password,
 		RememberedHash:    sec.Hash,
 		RequestApproval:   c.Approval,
+		NoApprovalWait:    c.NoApprovalWait,
 		Prompter:          c.Prompter,
 		MyID:              myID,
 		MyName:            c.myName(),
@@ -276,10 +311,18 @@ func (c *Client) Dial(ctx context.Context, t *Target, k Kind) (*peer.Session, er
 		if ctx.Err() != nil && !errors.Is(err, ctx.Err()) {
 			err = fmt.Errorf("%w: %v", ctx.Err(), err)
 		}
+		if cp, r, ok := caps.Refusal(err.Error()); ok && errors.As(err, &pe) {
+			err = &caps.UnsupportedError{Capability: cp, Reason: r, Why: pe.Msg + " (turned off in the device's RustDesk settings)", Err: err}
+		}
 		return nil, err
 	}
 	if pi := s.PeerInfo; pi != nil {
 		c.debugf("logged in to %s@%s (%s, RustDesk %s, key exchange v%d)", pi.GetUsername(), pi.GetHostname(), pi.GetPlatform(), pi.GetVersion(), s.KxVersion)
+		// Several Windows sessions (console and RDP): the device waits
+		// for a choice; take the current one. files.New does this itself.
+		if ws := pi.GetWindowsSessions(); len(ws.GetSessions()) > 0 && k.ConnType != pb.ConnType_FILE_TRANSFER && k.ConnType != pb.ConnType_TERMINAL {
+			s.Send(&pb.Message{Union: &pb.Message_Misc{Misc: &pb.Misc{Union: &pb.Misc_SelectedSid{SelectedSid: ws.GetCurrentSid()}}}})
+		}
 	}
 	if s.Hash != nil {
 		t.mu.Lock()

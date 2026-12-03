@@ -42,9 +42,13 @@ type Options struct {
 	Offline      bool   // hbbs answers OFFLINE
 	ClickOnly    bool   // the peer answers "No Password Access", accepts after ApproveAfter
 	ApproveAfter time.Duration
-	TwoFA        string // the peer asks for this 2FA code after the password
-	Platform     string
-	SameLAN      bool // hbbs answers with the peer's LAN address (one public IP)
+	Decline      bool // with ClickOnly: the person refuses after ApproveAfter
+	// Denied: logins of these types get "No permission of ..." (the
+	// permission is off on the device).
+	Denied   []pb.ConnType
+	TwoFA    string // the peer asks for this 2FA code after the password
+	Platform string
+	SameLAN  bool // hbbs answers with the peer's LAN address (one public IP)
 	// Devices are more IDs the fake device answers for (a fleet on one
 	// server); OfflineIDs are registered IDs hbbs reports offline.
 	Devices    []string
@@ -438,9 +442,17 @@ func (s *Server) runPeer(uuid, id string, ct pb.ConnType) {
 		switch u := m.Union.(type) {
 		case *pb.Message_LoginRequest:
 			lr = u.LoginRequest
+			if slices.Contains(s.o.Denied, ct) {
+				loginErr(map[pb.ConnType]string{pb.ConnType_TERMINAL: "No permission of terminal", pb.ConnType_FILE_TRANSFER: "No permission of file transfer", pb.ConnType_PORT_FORWARD: "No permission of IP tunneling"}[ct])
+				return
+			}
 			if s.o.ClickOnly {
 				loginErr("No Password Access")
 				time.Sleep(s.o.ApproveAfter)
+				if s.o.Decline {
+					p.send(&pb.Message{Union: &pb.Message_Misc{Misc: &pb.Misc{Union: &pb.Misc_CloseReason{CloseReason: "Closed manually by the peer"}}}})
+					return
+				}
 				accept()
 				continue
 			}

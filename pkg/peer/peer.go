@@ -47,6 +47,8 @@ const (
 	CodeWrongPassword       Code = "wrong-password"
 	CodeApprovalUnavailable Code = "approval-unavailable"
 	CodeApprovalTimeout     Code = "approval-timeout"
+	CodeApprovalDeclined    Code = "approval-declined" // the person at the device refused
+	CodeApprovalRequired    Code = "approval-required" // no permanent password, and Options.NoApprovalWait
 	CodePermissionDenied    Code = "permission-denied"
 	CodeRemoteClosed        Code = "remote-closed"
 	CodeNetwork             Code = "network"
@@ -96,11 +98,15 @@ type Options struct {
 	RequestApproval bool
 	// ApprovalTimeout bounds the wait for approval (default 2 minutes).
 	ApprovalTimeout time.Duration
-	Prompter        Prompter
-	MyID            string
-	MyName          string
-	MyPlatform      string
-	Version         string
+	// NoApprovalWait: when the device has no permanent password (only a
+	// person can accept), fail with CodeApprovalRequired instead of
+	// waiting for that person. RequestApproval still waits.
+	NoApprovalWait bool
+	Prompter       Prompter
+	MyID           string
+	MyName         string
+	MyPlatform     string
+	Version        string
 	// RendezvousTimeout bounds the wait for the device's answer at hbbs
 	// (default 20 s).
 	RendezvousTimeout time.Duration
@@ -348,7 +354,7 @@ func (s *Session) login(ctx context.Context, o *Options) error {
 				return fail(CodeCancelled, "cancelled")
 			}
 			if !approvalDeadline.IsZero() {
-				return fail(CodeRemoteClosed, "the connection was not accepted (%v)", err)
+				return fail(CodeApprovalDeclined, "the connection was not accepted (%v)", err)
 			}
 			return fail(CodeNetwork, "connection lost: %v", err)
 		}
@@ -429,6 +435,10 @@ func (s *Session) login(ctx context.Context, o *Options) error {
 						return fail(CodeNetwork, "%v", err)
 					}
 				case msgNoPasswordAccess:
+					if o.NoApprovalWait && !o.RequestApproval {
+						s.Send(closeReason("approval required"))
+						return fail(CodeApprovalRequired, "the device has no permanent password: a person at it must accept the connection")
+					}
 					startApproval()
 				default:
 					code := CodeLogin
@@ -447,6 +457,9 @@ func (s *Session) login(ctx context.Context, o *Options) error {
 				reason := r.CloseReason
 				if reason == "" {
 					reason = "closed by the remote side"
+				}
+				if !approvalDeadline.IsZero() {
+					return fail(CodeApprovalDeclined, "the person at the device refused the connection (%s)", reason)
 				}
 				return fail(CodeRemoteClosed, "%s", reason)
 			}

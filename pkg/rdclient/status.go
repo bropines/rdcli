@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/bropines/rdcli/pkg/caps"
 	"github.com/bropines/rdcli/pkg/peer"
 	"github.com/bropines/rdcli/pkg/rendezvous"
 )
@@ -13,17 +14,21 @@ import (
 type Status string
 
 const (
-	StatusOK           Status = "ok"
-	StatusExitNonzero  Status = "exit_nonzero" // ran, exit code not 0
-	StatusOffline      Status = "offline"      // not online, or no such ID
-	StatusAuthFailed   Status = "auth_failed"  // no password, wrong password, 2FA
-	StatusDenied       Status = "denied"       // the device or server refused (permissions, approval)
-	StatusTimeout      Status = "timeout"
-	StatusConnectError Status = "connect_error" // network, relay, handshake, server config
-	StatusUnsupported  Status = "unsupported"   // the device cannot do this (no terminal on Android)
-	StatusCancelled    Status = "cancelled"
-	StatusNotStarted   Status = "not_started" // skipped: a canary or the failure limit stopped the run
-	StatusError        Status = "error"       // anything else (a file error on the device)
+	StatusOK          Status = "ok"
+	StatusExitNonzero Status = "exit_nonzero" // ran, exit code not 0
+	StatusOffline     Status = "offline"      // not online, or no such ID
+	StatusAuthFailed  Status = "auth_failed"  // no password, wrong password, 2FA
+	StatusDenied      Status = "denied"       // the device or server refused (access rules, password-only device)
+	StatusDeclined    Status = "declined"     // the person at the device refused the connection
+	// StatusApprovalRequired: the device has no permanent password, so only
+	// a person at it can accept (Client.NoApprovalWait).
+	StatusApprovalRequired Status = "approval_required"
+	StatusTimeout          Status = "timeout"
+	StatusConnectError     Status = "connect_error" // network, relay, handshake, server config
+	StatusUnsupported      Status = "unsupported"   // the device cannot do this (caps.UnsupportedError: Android, permission off)
+	StatusCancelled        Status = "cancelled"
+	StatusNotStarted       Status = "not_started" // skipped: a canary or the failure limit stopped the run
+	StatusError            Status = "error"       // anything else (a file error on the device)
 )
 
 // Severity orders statuses from best (0) to worst, for a process exit code
@@ -48,7 +53,7 @@ func Classify(err error) Status {
 		return StatusOK
 	}
 	switch {
-	case errors.Is(err, ErrUnsupported):
+	case errors.Is(err, caps.ErrUnsupported):
 		return StatusUnsupported
 	case errors.Is(err, context.DeadlineExceeded):
 		return StatusTimeout
@@ -74,8 +79,14 @@ func Classify(err error) Status {
 		switch pe.Code {
 		case peer.CodeWrongPassword, peer.CodeLogin:
 			return StatusAuthFailed
-		case peer.CodePermissionDenied, peer.CodeApprovalUnavailable, peer.CodeApprovalTimeout:
+		case peer.CodePermissionDenied, peer.CodeApprovalUnavailable:
 			return StatusDenied
+		case peer.CodeApprovalDeclined:
+			return StatusDeclined
+		case peer.CodeApprovalRequired:
+			return StatusApprovalRequired
+		case peer.CodeApprovalTimeout:
+			return StatusTimeout
 		case peer.CodeCancelled:
 			return StatusCancelled
 		}
