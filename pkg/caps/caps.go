@@ -69,10 +69,11 @@ const (
 	Forward    Capability = "forward"     // port forwarding
 	ForwardMux Capability = "forward_mux" // multiplexed (encrypted) forwarding
 	Screen     Capability = "screen"      // the screen (remote view, screenshots)
+	Screenshot Capability = "screenshot"  // the device takes a PNG itself (ScreenshotRequest)
 )
 
 // All lists the capabilities in a stable order.
-var All = []Capability{Terminal, ExitCode, Files, Forward, ForwardMux, Screen}
+var All = []Capability{Terminal, ExitCode, Files, Forward, ForwardMux, Screen, Screenshot}
 
 // Reason is why a capability is Unsupported or Unknown, as a stable code.
 type Reason string
@@ -181,6 +182,8 @@ func (c *Capabilities) Set(cp Capability, s Support, r Reason, why string) {
 const (
 	TerminalSince = "1.4.1"
 	MuxSince      = "1.5.0"
+	// ScreenshotVerified is the oldest version screenshots were tried on.
+	ScreenshotVerified = "1.5.3"
 )
 
 // FromPeerInfo is what a device announced when a connection of type ct
@@ -267,6 +270,7 @@ func Guess(platform, version string) Capabilities {
 }
 
 func (c *Capabilities) screen() {
+	defer c.screenshot()
 	switch {
 	case c.OS == OSIOS:
 	case c.OS == OSAndroid:
@@ -279,6 +283,18 @@ func (c *Capabilities) screen() {
 		c.Set(Screen, Unsupported, ReasonPortable, "the portable RustDesk cannot show the Windows login screen")
 	default:
 		c.Set(Screen, Supported, "", "")
+	}
+}
+
+func (c *Capabilities) screenshot() {
+	switch s := c.Of(Screen); {
+	case c.OS == OSIOS:
+	case s != Supported:
+		c.Set(Screenshot, s, c.Reasons[Screen], c.Why[Screen])
+	case c.Version != "" && !versionLess(c.Version, ScreenshotVerified):
+		c.Set(Screenshot, Supported, "", "")
+	default:
+		c.Set(Screenshot, Unknown, ReasonNotVerified, "RustDesk older than "+ScreenshotVerified+" may ignore screenshot requests")
 	}
 }
 
@@ -301,6 +317,8 @@ func (c *Capabilities) Refused(msg string) bool {
 		c.Set(ExitCode, Unsupported, r, why)
 	case Forward:
 		c.Set(ForwardMux, Unsupported, r, why)
+	case Screen:
+		c.Set(Screenshot, Unsupported, r, why)
 	}
 	return true
 }

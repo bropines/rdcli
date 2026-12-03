@@ -1,6 +1,7 @@
 package rdclient_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -386,5 +387,40 @@ func TestPoolConcurrent(t *testing.T) {
 	}
 	if srv.Logins != 2 {
 		t.Fatalf("%d logins for 2 devices", srv.Logins)
+	}
+}
+
+func TestScreenshot(t *testing.T) {
+	srv := testpeer.Start(t, testpeer.Options{Password: "pw"})
+	tg, _ := rdclient.NewTarget("123456789", config.Server{IDServer: srv.IDServer(), Key: srv.Key})
+	c := &rdclient.Client{Secrets: rdclient.StaticPassword("pw")}
+	png, err := c.Screenshot(ctx(t), tg, -1)
+	if err != nil || !bytes.Equal(png, testpeer.ScreenshotPNG()) {
+		t.Fatalf("%d bytes, %v", len(png), err)
+	}
+	if _, err := c.Screenshot(ctx(t), tg, 1); err != nil {
+		t.Fatal(err)
+	}
+	if fmt.Sprint(srv.Screenshots) != "[0 1]" {
+		t.Fatalf("displays %v", srv.Screenshots)
+	}
+	if o := srv.RemoteOptions[0]; o.GetDisableClipboard() != pb.OptionMessage_Yes || o.GetDisableAudio() != pb.OptionMessage_Yes {
+		t.Fatalf("remote options %v", o)
+	}
+
+	srv = testpeer.Start(t, testpeer.Options{Password: "pw", ScreenshotError: "Failed to take screenshot"})
+	tg, _ = rdclient.NewTarget("123456789", config.Server{IDServer: srv.IDServer(), Key: srv.Key})
+	var se *rdclient.ScreenshotError
+	if _, err := c.Screenshot(ctx(t), tg, 0); !errors.As(err, &se) || se.Msg != "Failed to take screenshot" {
+		t.Fatalf("device error: %v", err)
+	}
+
+	// An old device ignores the request: the caller's deadline ends it.
+	srv = testpeer.Start(t, testpeer.Options{Password: "pw", NoScreenshot: true})
+	tg, _ = rdclient.NewTarget("123456789", config.Server{IDServer: srv.IDServer(), Key: srv.Key})
+	short, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	if _, err := c.Screenshot(short, tg, 0); rdclient.Classify(err) != rdclient.StatusTimeout {
+		t.Fatalf("no answer: %v (%s)", err, rdclient.Classify(err))
 	}
 }

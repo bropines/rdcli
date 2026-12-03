@@ -162,6 +162,18 @@ Remote paths use the device's own syntax (`C:\Users\me` on Windows); a
 relative path starts at the remote user's home. The device needs the file
 transfer permission.
 
+## Screenshots
+
+```sh
+rdcli screenshot 123456789                 # 123456789-<time>.png
+rdcli screenshot office-pc -o screen.png --display 1
+```
+
+The device takes the picture itself and sends a lossless PNG (RustDesk
+1.5.3 was tried; older versions may not answer, and rdcli gives up after 15
+seconds). rdcli opens a remote desktop session for about a second, with no
+audio, clipboard or input: the person at the device sees the connection.
+
 ## Many devices at once
 
 `shell -c`, `ls` and `cp` run on several devices when `-t` (a selector) or
@@ -367,12 +379,14 @@ other programs (rdmcp uses them to manage a fleet):
   config, the address book); `Client.Online` asks the ID servers which
   devices are up (in batches of 5000); `Classify` maps errors to statuses;
   `NewTarget` builds a target from a server profile without a config.
+  `Screenshot` returns a PNG taken by the device.
   `Pool` keeps one terminal and one file session per device between
   operations (rdcli mcp runs on it).
 - `pkg/fleet`: runs a job on many devices: parallel, canaries, stop after
   a share failed, a process-wide limit, results in order (rdcli -t runs on
   it).
-- `pkg/caps`: what a device can do (terminal, files, forwarding, screen),
+- `pkg/caps`: what a device can do (terminal, files, forwarding, screen,
+  screenshots),
   from what it announced at login or guessed from inventory data, with a
   reason code for each "no" (`android`, `ios`, `permission-off`,
   `conpty-unsupported`, `wayland-login`, `headless-linux`, ...).

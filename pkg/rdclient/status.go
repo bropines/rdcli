@@ -55,6 +55,8 @@ func Classify(err error) Status {
 	switch {
 	case errors.Is(err, caps.ErrUnsupported):
 		return StatusUnsupported
+	case errors.Is(err, ErrScreenshotTimeout):
+		return StatusTimeout
 	case errors.Is(err, context.DeadlineExceeded):
 		return StatusTimeout
 	case errors.Is(err, context.Canceled):

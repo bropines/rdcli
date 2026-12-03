@@ -208,3 +208,14 @@ func TestFleetOnline(t *testing.T) {
 		t.Fatalf("out %q", out)
 	}
 }
+
+func TestScreenshotCommand(t *testing.T) {
+	startFleet(t)
+	out := filepath.Join(t.TempDir(), "shot.png")
+	if _, errOut, code := runCLI(t, "screenshot", "-q", "alpha", "-o", out); code != 0 {
+		t.Fatalf("code %d: %s", code, errOut)
+	}
+	if b, err := os.ReadFile(out); err != nil || !bytes.Equal(b, testpeer.ScreenshotPNG()) {
+		t.Fatalf("%d bytes, %v", len(b), err)
+	}
+}

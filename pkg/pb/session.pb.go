@@ -6752,6 +6752,8 @@ type Message struct {
 	//	*Message_PointerDeviceEvent
 	//	*Message_Auth_2Fa
 	//	*Message_MultiClipboards
+	//	*Message_ScreenshotRequest
+	//	*Message_ScreenshotResponse
 	//	*Message_TerminalAction
 	//	*Message_TerminalResponse
 	//	*Message_PortForwardChannel
@@ -6995,6 +6997,24 @@ func (x *Message) GetMultiClipboards() *MultiClipboards {
 	return nil
 }
 
+func (x *Message) GetScreenshotRequest() *ScreenshotRequest {
+	if x != nil {
+		if x, ok := x.Union.(*Message_ScreenshotRequest); ok {
+			return x.ScreenshotRequest
+		}
+	}
+	return nil
+}
+
+func (x *Message) GetScreenshotResponse() *ScreenshotResponse {
+	if x != nil {
+		if x, ok := x.Union.(*Message_ScreenshotResponse); ok {
+			return x.ScreenshotResponse
+		}
+	}
+	return nil
+}
+
 func (x *Message) GetTerminalAction() *TerminalAction {
 	if x != nil {
 		if x, ok := x.Union.(*Message_TerminalAction); ok {
@@ -7114,6 +7134,14 @@ type Message_MultiClipboards struct {
 	MultiClipboards *MultiClipboards `protobuf:"bytes,28,opt,name=multi_clipboards,json=multiClipboards,proto3,oneof"`
 }
 
+type Message_ScreenshotRequest struct {
+	ScreenshotRequest *ScreenshotRequest `protobuf:"bytes,29,opt,name=screenshot_request,json=screenshotRequest,proto3,oneof"`
+}
+
+type Message_ScreenshotResponse struct {
+	ScreenshotResponse *ScreenshotResponse `protobuf:"bytes,30,opt,name=screenshot_response,json=screenshotResponse,proto3,oneof"`
+}
+
 type Message_TerminalAction struct {
 	TerminalAction *TerminalAction `protobuf:"bytes,31,opt,name=terminal_action,json=terminalAction,proto3,oneof"`
 }
@@ -7170,11 +7198,132 @@ func (*Message_Auth_2Fa) isMessage_Union() {}
 
 func (*Message_MultiClipboards) isMessage_Union() {}
 
+func (*Message_ScreenshotRequest) isMessage_Union() {}
+
+func (*Message_ScreenshotResponse) isMessage_Union() {}
+
 func (*Message_TerminalAction) isMessage_Union() {}
 
 func (*Message_TerminalResponse) isMessage_Union() {}
 
 func (*Message_PortForwardChannel) isMessage_Union() {}
+
+// The device grabs the next captured frame of `display`, before encoding, and
+// answers with a lossless PNG. Needs a remote (or camera) session whose video
+// is running; peers that do not know the message ignore it.
+type ScreenshotRequest struct {
+	state   protoimpl.MessageState `protogen:"open.v1"`
+	Display int32                  `protobuf:"varint,1,opt,name=display,proto3" json:"display,omitempty"`
+	// Echoed back in the response; RustDesk routes the answer by it.
+	Sid           string `protobuf:"bytes,2,opt,name=sid,proto3" json:"sid,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ScreenshotRequest) Reset() {
+	*x = ScreenshotRequest{}
+	mi := &file_session_proto_msgTypes[74]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ScreenshotRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ScreenshotRequest) ProtoMessage() {}
+
+func (x *ScreenshotRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_session_proto_msgTypes[74]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ScreenshotRequest.ProtoReflect.Descriptor instead.
+func (*ScreenshotRequest) Descriptor() ([]byte, []int) {
+	return file_session_proto_rawDescGZIP(), []int{74}
+}
+
+func (x *ScreenshotRequest) GetDisplay() int32 {
+	if x != nil {
+		return x.Display
+	}
+	return 0
+}
+
+func (x *ScreenshotRequest) GetSid() string {
+	if x != nil {
+		return x.Sid
+	}
+	return ""
+}
+
+type ScreenshotResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Sid   string                 `protobuf:"bytes,1,opt,name=sid,proto3" json:"sid,omitempty"`
+	// Empty on success, else the device's error text.
+	Msg           string `protobuf:"bytes,2,opt,name=msg,proto3" json:"msg,omitempty"`
+	Data          []byte `protobuf:"bytes,3,opt,name=data,proto3" json:"data,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ScreenshotResponse) Reset() {
+	*x = ScreenshotResponse{}
+	mi := &file_session_proto_msgTypes[75]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ScreenshotResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ScreenshotResponse) ProtoMessage() {}
+
+func (x *ScreenshotResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_session_proto_msgTypes[75]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ScreenshotResponse.ProtoReflect.Descriptor instead.
+func (*ScreenshotResponse) Descriptor() ([]byte, []int) {
+	return file_session_proto_rawDescGZIP(), []int{75}
+}
+
+func (x *ScreenshotResponse) GetSid() string {
+	if x != nil {
+		return x.Sid
+	}
+	return ""
+}
+
+func (x *ScreenshotResponse) GetMsg() string {
+	if x != nil {
+		return x.Msg
+	}
+	return ""
+}
+
+func (x *ScreenshotResponse) GetData() []byte {
+	if x != nil {
+		return x.Data
+	}
+	return nil
+}
 
 type OpenTerminal struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -7187,7 +7336,7 @@ type OpenTerminal struct {
 
 func (x *OpenTerminal) Reset() {
 	*x = OpenTerminal{}
-	mi := &file_session_proto_msgTypes[74]
+	mi := &file_session_proto_msgTypes[76]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7199,7 +7348,7 @@ func (x *OpenTerminal) String() string {
 func (*OpenTerminal) ProtoMessage() {}
 
 func (x *OpenTerminal) ProtoReflect() protoreflect.Message {
-	mi := &file_session_proto_msgTypes[74]
+	mi := &file_session_proto_msgTypes[76]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7212,7 +7361,7 @@ func (x *OpenTerminal) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OpenTerminal.ProtoReflect.Descriptor instead.
 func (*OpenTerminal) Descriptor() ([]byte, []int) {
-	return file_session_proto_rawDescGZIP(), []int{74}
+	return file_session_proto_rawDescGZIP(), []int{76}
 }
 
 func (x *OpenTerminal) GetTerminalId() int32 {
@@ -7247,7 +7396,7 @@ type ResizeTerminal struct {
 
 func (x *ResizeTerminal) Reset() {
 	*x = ResizeTerminal{}
-	mi := &file_session_proto_msgTypes[75]
+	mi := &file_session_proto_msgTypes[77]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7259,7 +7408,7 @@ func (x *ResizeTerminal) String() string {
 func (*ResizeTerminal) ProtoMessage() {}
 
 func (x *ResizeTerminal) ProtoReflect() protoreflect.Message {
-	mi := &file_session_proto_msgTypes[75]
+	mi := &file_session_proto_msgTypes[77]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7272,7 +7421,7 @@ func (x *ResizeTerminal) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResizeTerminal.ProtoReflect.Descriptor instead.
 func (*ResizeTerminal) Descriptor() ([]byte, []int) {
-	return file_session_proto_rawDescGZIP(), []int{75}
+	return file_session_proto_rawDescGZIP(), []int{77}
 }
 
 func (x *ResizeTerminal) GetTerminalId() int32 {
@@ -7308,7 +7457,7 @@ type TerminalData struct {
 
 func (x *TerminalData) Reset() {
 	*x = TerminalData{}
-	mi := &file_session_proto_msgTypes[76]
+	mi := &file_session_proto_msgTypes[78]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7320,7 +7469,7 @@ func (x *TerminalData) String() string {
 func (*TerminalData) ProtoMessage() {}
 
 func (x *TerminalData) ProtoReflect() protoreflect.Message {
-	mi := &file_session_proto_msgTypes[76]
+	mi := &file_session_proto_msgTypes[78]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7333,7 +7482,7 @@ func (x *TerminalData) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TerminalData.ProtoReflect.Descriptor instead.
 func (*TerminalData) Descriptor() ([]byte, []int) {
-	return file_session_proto_rawDescGZIP(), []int{76}
+	return file_session_proto_rawDescGZIP(), []int{78}
 }
 
 func (x *TerminalData) GetTerminalId() int32 {
@@ -7366,7 +7515,7 @@ type CloseTerminal struct {
 
 func (x *CloseTerminal) Reset() {
 	*x = CloseTerminal{}
-	mi := &file_session_proto_msgTypes[77]
+	mi := &file_session_proto_msgTypes[79]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7378,7 +7527,7 @@ func (x *CloseTerminal) String() string {
 func (*CloseTerminal) ProtoMessage() {}
 
 func (x *CloseTerminal) ProtoReflect() protoreflect.Message {
-	mi := &file_session_proto_msgTypes[77]
+	mi := &file_session_proto_msgTypes[79]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7391,7 +7540,7 @@ func (x *CloseTerminal) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CloseTerminal.ProtoReflect.Descriptor instead.
 func (*CloseTerminal) Descriptor() ([]byte, []int) {
-	return file_session_proto_rawDescGZIP(), []int{77}
+	return file_session_proto_rawDescGZIP(), []int{79}
 }
 
 func (x *CloseTerminal) GetTerminalId() int32 {
@@ -7416,7 +7565,7 @@ type TerminalAction struct {
 
 func (x *TerminalAction) Reset() {
 	*x = TerminalAction{}
-	mi := &file_session_proto_msgTypes[78]
+	mi := &file_session_proto_msgTypes[80]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7428,7 +7577,7 @@ func (x *TerminalAction) String() string {
 func (*TerminalAction) ProtoMessage() {}
 
 func (x *TerminalAction) ProtoReflect() protoreflect.Message {
-	mi := &file_session_proto_msgTypes[78]
+	mi := &file_session_proto_msgTypes[80]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7441,7 +7590,7 @@ func (x *TerminalAction) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TerminalAction.ProtoReflect.Descriptor instead.
 func (*TerminalAction) Descriptor() ([]byte, []int) {
-	return file_session_proto_rawDescGZIP(), []int{78}
+	return file_session_proto_rawDescGZIP(), []int{80}
 }
 
 func (x *TerminalAction) GetUnion() isTerminalAction_Union {
@@ -7530,7 +7679,7 @@ type TerminalOpened struct {
 
 func (x *TerminalOpened) Reset() {
 	*x = TerminalOpened{}
-	mi := &file_session_proto_msgTypes[79]
+	mi := &file_session_proto_msgTypes[81]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7542,7 +7691,7 @@ func (x *TerminalOpened) String() string {
 func (*TerminalOpened) ProtoMessage() {}
 
 func (x *TerminalOpened) ProtoReflect() protoreflect.Message {
-	mi := &file_session_proto_msgTypes[79]
+	mi := &file_session_proto_msgTypes[81]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7555,7 +7704,7 @@ func (x *TerminalOpened) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TerminalOpened.ProtoReflect.Descriptor instead.
 func (*TerminalOpened) Descriptor() ([]byte, []int) {
-	return file_session_proto_rawDescGZIP(), []int{79}
+	return file_session_proto_rawDescGZIP(), []int{81}
 }
 
 func (x *TerminalOpened) GetTerminalId() int32 {
@@ -7617,7 +7766,7 @@ type TerminalClosed struct {
 
 func (x *TerminalClosed) Reset() {
 	*x = TerminalClosed{}
-	mi := &file_session_proto_msgTypes[80]
+	mi := &file_session_proto_msgTypes[82]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7629,7 +7778,7 @@ func (x *TerminalClosed) String() string {
 func (*TerminalClosed) ProtoMessage() {}
 
 func (x *TerminalClosed) ProtoReflect() protoreflect.Message {
-	mi := &file_session_proto_msgTypes[80]
+	mi := &file_session_proto_msgTypes[82]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7642,7 +7791,7 @@ func (x *TerminalClosed) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TerminalClosed.ProtoReflect.Descriptor instead.
 func (*TerminalClosed) Descriptor() ([]byte, []int) {
-	return file_session_proto_rawDescGZIP(), []int{80}
+	return file_session_proto_rawDescGZIP(), []int{82}
 }
 
 func (x *TerminalClosed) GetTerminalId() int32 {
@@ -7669,7 +7818,7 @@ type TerminalError struct {
 
 func (x *TerminalError) Reset() {
 	*x = TerminalError{}
-	mi := &file_session_proto_msgTypes[81]
+	mi := &file_session_proto_msgTypes[83]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7681,7 +7830,7 @@ func (x *TerminalError) String() string {
 func (*TerminalError) ProtoMessage() {}
 
 func (x *TerminalError) ProtoReflect() protoreflect.Message {
-	mi := &file_session_proto_msgTypes[81]
+	mi := &file_session_proto_msgTypes[83]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7694,7 +7843,7 @@ func (x *TerminalError) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TerminalError.ProtoReflect.Descriptor instead.
 func (*TerminalError) Descriptor() ([]byte, []int) {
-	return file_session_proto_rawDescGZIP(), []int{81}
+	return file_session_proto_rawDescGZIP(), []int{83}
 }
 
 func (x *TerminalError) GetTerminalId() int32 {
@@ -7726,7 +7875,7 @@ type TerminalResponse struct {
 
 func (x *TerminalResponse) Reset() {
 	*x = TerminalResponse{}
-	mi := &file_session_proto_msgTypes[82]
+	mi := &file_session_proto_msgTypes[84]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7738,7 +7887,7 @@ func (x *TerminalResponse) String() string {
 func (*TerminalResponse) ProtoMessage() {}
 
 func (x *TerminalResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_session_proto_msgTypes[82]
+	mi := &file_session_proto_msgTypes[84]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7751,7 +7900,7 @@ func (x *TerminalResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TerminalResponse.ProtoReflect.Descriptor instead.
 func (*TerminalResponse) Descriptor() ([]byte, []int) {
-	return file_session_proto_rawDescGZIP(), []int{82}
+	return file_session_proto_rawDescGZIP(), []int{84}
 }
 
 func (x *TerminalResponse) GetUnion() isTerminalResponse_Union {
@@ -7840,7 +7989,7 @@ type PortForward struct {
 
 func (x *PortForward) Reset() {
 	*x = PortForward{}
-	mi := &file_session_proto_msgTypes[83]
+	mi := &file_session_proto_msgTypes[85]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7852,7 +8001,7 @@ func (x *PortForward) String() string {
 func (*PortForward) ProtoMessage() {}
 
 func (x *PortForward) ProtoReflect() protoreflect.Message {
-	mi := &file_session_proto_msgTypes[83]
+	mi := &file_session_proto_msgTypes[85]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7865,7 +8014,7 @@ func (x *PortForward) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PortForward.ProtoReflect.Descriptor instead.
 func (*PortForward) Descriptor() ([]byte, []int) {
-	return file_session_proto_rawDescGZIP(), []int{83}
+	return file_session_proto_rawDescGZIP(), []int{85}
 }
 
 func (x *PortForward) GetHost() string {
@@ -7904,7 +8053,7 @@ type PortForwardOpen struct {
 
 func (x *PortForwardOpen) Reset() {
 	*x = PortForwardOpen{}
-	mi := &file_session_proto_msgTypes[84]
+	mi := &file_session_proto_msgTypes[86]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7916,7 +8065,7 @@ func (x *PortForwardOpen) String() string {
 func (*PortForwardOpen) ProtoMessage() {}
 
 func (x *PortForwardOpen) ProtoReflect() protoreflect.Message {
-	mi := &file_session_proto_msgTypes[84]
+	mi := &file_session_proto_msgTypes[86]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7929,7 +8078,7 @@ func (x *PortForwardOpen) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PortForwardOpen.ProtoReflect.Descriptor instead.
 func (*PortForwardOpen) Descriptor() ([]byte, []int) {
-	return file_session_proto_rawDescGZIP(), []int{84}
+	return file_session_proto_rawDescGZIP(), []int{86}
 }
 
 func (x *PortForwardOpen) GetChannelId() int32 {
@@ -7972,7 +8121,7 @@ type PortForwardOpened struct {
 
 func (x *PortForwardOpened) Reset() {
 	*x = PortForwardOpened{}
-	mi := &file_session_proto_msgTypes[85]
+	mi := &file_session_proto_msgTypes[87]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7984,7 +8133,7 @@ func (x *PortForwardOpened) String() string {
 func (*PortForwardOpened) ProtoMessage() {}
 
 func (x *PortForwardOpened) ProtoReflect() protoreflect.Message {
-	mi := &file_session_proto_msgTypes[85]
+	mi := &file_session_proto_msgTypes[87]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7997,7 +8146,7 @@ func (x *PortForwardOpened) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PortForwardOpened.ProtoReflect.Descriptor instead.
 func (*PortForwardOpened) Descriptor() ([]byte, []int) {
-	return file_session_proto_rawDescGZIP(), []int{85}
+	return file_session_proto_rawDescGZIP(), []int{87}
 }
 
 func (x *PortForwardOpened) GetChannelId() int32 {
@@ -8038,7 +8187,7 @@ type PortForwardData struct {
 
 func (x *PortForwardData) Reset() {
 	*x = PortForwardData{}
-	mi := &file_session_proto_msgTypes[86]
+	mi := &file_session_proto_msgTypes[88]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8050,7 +8199,7 @@ func (x *PortForwardData) String() string {
 func (*PortForwardData) ProtoMessage() {}
 
 func (x *PortForwardData) ProtoReflect() protoreflect.Message {
-	mi := &file_session_proto_msgTypes[86]
+	mi := &file_session_proto_msgTypes[88]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8063,7 +8212,7 @@ func (x *PortForwardData) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PortForwardData.ProtoReflect.Descriptor instead.
 func (*PortForwardData) Descriptor() ([]byte, []int) {
-	return file_session_proto_rawDescGZIP(), []int{86}
+	return file_session_proto_rawDescGZIP(), []int{88}
 }
 
 func (x *PortForwardData) GetChannelId() int32 {
@@ -8089,7 +8238,7 @@ type PortForwardClose struct {
 
 func (x *PortForwardClose) Reset() {
 	*x = PortForwardClose{}
-	mi := &file_session_proto_msgTypes[87]
+	mi := &file_session_proto_msgTypes[89]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8101,7 +8250,7 @@ func (x *PortForwardClose) String() string {
 func (*PortForwardClose) ProtoMessage() {}
 
 func (x *PortForwardClose) ProtoReflect() protoreflect.Message {
-	mi := &file_session_proto_msgTypes[87]
+	mi := &file_session_proto_msgTypes[89]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8114,7 +8263,7 @@ func (x *PortForwardClose) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PortForwardClose.ProtoReflect.Descriptor instead.
 func (*PortForwardClose) Descriptor() ([]byte, []int) {
-	return file_session_proto_rawDescGZIP(), []int{87}
+	return file_session_proto_rawDescGZIP(), []int{89}
 }
 
 func (x *PortForwardClose) GetChannelId() int32 {
@@ -8134,7 +8283,7 @@ type PortForwardWindowUpdate struct {
 
 func (x *PortForwardWindowUpdate) Reset() {
 	*x = PortForwardWindowUpdate{}
-	mi := &file_session_proto_msgTypes[88]
+	mi := &file_session_proto_msgTypes[90]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8146,7 +8295,7 @@ func (x *PortForwardWindowUpdate) String() string {
 func (*PortForwardWindowUpdate) ProtoMessage() {}
 
 func (x *PortForwardWindowUpdate) ProtoReflect() protoreflect.Message {
-	mi := &file_session_proto_msgTypes[88]
+	mi := &file_session_proto_msgTypes[90]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8159,7 +8308,7 @@ func (x *PortForwardWindowUpdate) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PortForwardWindowUpdate.ProtoReflect.Descriptor instead.
 func (*PortForwardWindowUpdate) Descriptor() ([]byte, []int) {
-	return file_session_proto_rawDescGZIP(), []int{88}
+	return file_session_proto_rawDescGZIP(), []int{90}
 }
 
 func (x *PortForwardWindowUpdate) GetChannelId() int32 {
@@ -8193,7 +8342,7 @@ type PortForwardChannel struct {
 
 func (x *PortForwardChannel) Reset() {
 	*x = PortForwardChannel{}
-	mi := &file_session_proto_msgTypes[89]
+	mi := &file_session_proto_msgTypes[91]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8205,7 +8354,7 @@ func (x *PortForwardChannel) String() string {
 func (*PortForwardChannel) ProtoMessage() {}
 
 func (x *PortForwardChannel) ProtoReflect() protoreflect.Message {
-	mi := &file_session_proto_msgTypes[89]
+	mi := &file_session_proto_msgTypes[91]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8218,7 +8367,7 @@ func (x *PortForwardChannel) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PortForwardChannel.ProtoReflect.Descriptor instead.
 func (*PortForwardChannel) Descriptor() ([]byte, []int) {
-	return file_session_proto_rawDescGZIP(), []int{89}
+	return file_session_proto_rawDescGZIP(), []int{91}
 }
 
 func (x *PortForwardChannel) GetUnion() isPortForwardChannel_Union {
@@ -8792,7 +8941,7 @@ const file_session_proto_rawDesc = "" +
 	"\x06digest\x18\x05 \x01(\v2!.rdcli.session.FileTransferDigestH\x00R\x06digest\x12E\n" +
 	"\n" +
 	"empty_dirs\x18\x06 \x01(\v2$.rdcli.session.ReadEmptyDirsResponseH\x00R\temptyDirsB\a\n" +
-	"\x05union\"\xba\f\n" +
+	"\x05union\"\xe3\r\n" +
 	"\aMessage\x126\n" +
 	"\tsigned_id\x18\x03 \x01(\v2\x17.rdcli.session.SignedIdH\x00R\bsignedId\x129\n" +
 	"\n" +
@@ -8824,11 +8973,20 @@ const file_session_proto_rawDesc = "" +
 	"\tpeer_info\x18\x19 \x01(\v2\x17.rdcli.session.PeerInfoH\x00R\bpeerInfo\x12U\n" +
 	"\x14pointer_device_event\x18\x1a \x01(\v2!.rdcli.session.PointerDeviceEventH\x00R\x12pointerDeviceEvent\x123\n" +
 	"\bauth_2fa\x18\x1b \x01(\v2\x16.rdcli.session.Auth2FAH\x00R\aauth2fa\x12K\n" +
-	"\x10multi_clipboards\x18\x1c \x01(\v2\x1e.rdcli.session.MultiClipboardsH\x00R\x0fmultiClipboards\x12H\n" +
+	"\x10multi_clipboards\x18\x1c \x01(\v2\x1e.rdcli.session.MultiClipboardsH\x00R\x0fmultiClipboards\x12Q\n" +
+	"\x12screenshot_request\x18\x1d \x01(\v2 .rdcli.session.ScreenshotRequestH\x00R\x11screenshotRequest\x12T\n" +
+	"\x13screenshot_response\x18\x1e \x01(\v2!.rdcli.session.ScreenshotResponseH\x00R\x12screenshotResponse\x12H\n" +
 	"\x0fterminal_action\x18\x1f \x01(\v2\x1d.rdcli.session.TerminalActionH\x00R\x0eterminalAction\x12N\n" +
 	"\x11terminal_response\x18  \x01(\v2\x1f.rdcli.session.TerminalResponseH\x00R\x10terminalResponse\x12U\n" +
 	"\x14port_forward_channel\x18! \x01(\v2!.rdcli.session.PortForwardChannelH\x00R\x12portForwardChannelB\a\n" +
-	"\x05union\"W\n" +
+	"\x05union\"?\n" +
+	"\x11ScreenshotRequest\x12\x18\n" +
+	"\adisplay\x18\x01 \x01(\x05R\adisplay\x12\x10\n" +
+	"\x03sid\x18\x02 \x01(\tR\x03sid\"L\n" +
+	"\x12ScreenshotResponse\x12\x10\n" +
+	"\x03sid\x18\x01 \x01(\tR\x03sid\x12\x10\n" +
+	"\x03msg\x18\x02 \x01(\tR\x03msg\x12\x12\n" +
+	"\x04data\x18\x03 \x01(\fR\x04data\"W\n" +
 	"\fOpenTerminal\x12\x1f\n" +
 	"\vterminal_id\x18\x01 \x01(\x05R\n" +
 	"terminalId\x12\x12\n" +
@@ -9059,7 +9217,7 @@ func file_session_proto_rawDescGZIP() []byte {
 }
 
 var file_session_proto_enumTypes = make([]protoimpl.EnumInfo, 12)
-var file_session_proto_msgTypes = make([]protoimpl.MessageInfo, 90)
+var file_session_proto_msgTypes = make([]protoimpl.MessageInfo, 92)
 var file_session_proto_goTypes = []any{
 	(Chroma)(0),                            // 0: rdcli.session.Chroma
 	(KeyboardMode)(0),                      // 1: rdcli.session.KeyboardMode
@@ -9147,27 +9305,29 @@ var file_session_proto_goTypes = []any{
 	(*ReadEmptyDirsResponse)(nil),          // 83: rdcli.session.ReadEmptyDirsResponse
 	(*FileResponse)(nil),                   // 84: rdcli.session.FileResponse
 	(*Message)(nil),                        // 85: rdcli.session.Message
-	(*OpenTerminal)(nil),                   // 86: rdcli.session.OpenTerminal
-	(*ResizeTerminal)(nil),                 // 87: rdcli.session.ResizeTerminal
-	(*TerminalData)(nil),                   // 88: rdcli.session.TerminalData
-	(*CloseTerminal)(nil),                  // 89: rdcli.session.CloseTerminal
-	(*TerminalAction)(nil),                 // 90: rdcli.session.TerminalAction
-	(*TerminalOpened)(nil),                 // 91: rdcli.session.TerminalOpened
-	(*TerminalClosed)(nil),                 // 92: rdcli.session.TerminalClosed
-	(*TerminalError)(nil),                  // 93: rdcli.session.TerminalError
-	(*TerminalResponse)(nil),               // 94: rdcli.session.TerminalResponse
-	(*PortForward)(nil),                    // 95: rdcli.session.PortForward
-	(*PortForwardOpen)(nil),                // 96: rdcli.session.PortForwardOpen
-	(*PortForwardOpened)(nil),              // 97: rdcli.session.PortForwardOpened
-	(*PortForwardData)(nil),                // 98: rdcli.session.PortForwardData
-	(*PortForwardClose)(nil),               // 99: rdcli.session.PortForwardClose
-	(*PortForwardWindowUpdate)(nil),        // 100: rdcli.session.PortForwardWindowUpdate
-	(*PortForwardChannel)(nil),             // 101: rdcli.session.PortForwardChannel
+	(*ScreenshotRequest)(nil),              // 86: rdcli.session.ScreenshotRequest
+	(*ScreenshotResponse)(nil),             // 87: rdcli.session.ScreenshotResponse
+	(*OpenTerminal)(nil),                   // 88: rdcli.session.OpenTerminal
+	(*ResizeTerminal)(nil),                 // 89: rdcli.session.ResizeTerminal
+	(*TerminalData)(nil),                   // 90: rdcli.session.TerminalData
+	(*CloseTerminal)(nil),                  // 91: rdcli.session.CloseTerminal
+	(*TerminalAction)(nil),                 // 92: rdcli.session.TerminalAction
+	(*TerminalOpened)(nil),                 // 93: rdcli.session.TerminalOpened
+	(*TerminalClosed)(nil),                 // 94: rdcli.session.TerminalClosed
+	(*TerminalError)(nil),                  // 95: rdcli.session.TerminalError
+	(*TerminalResponse)(nil),               // 96: rdcli.session.TerminalResponse
+	(*PortForward)(nil),                    // 97: rdcli.session.PortForward
+	(*PortForwardOpen)(nil),                // 98: rdcli.session.PortForwardOpen
+	(*PortForwardOpened)(nil),              // 99: rdcli.session.PortForwardOpened
+	(*PortForwardData)(nil),                // 100: rdcli.session.PortForwardData
+	(*PortForwardClose)(nil),               // 101: rdcli.session.PortForwardClose
+	(*PortForwardWindowUpdate)(nil),        // 102: rdcli.session.PortForwardWindowUpdate
+	(*PortForwardChannel)(nil),             // 103: rdcli.session.PortForwardChannel
 }
 var file_session_proto_depIdxs = []int32{
 	55,  // 0: rdcli.session.LoginRequest.option:type_name -> rdcli.session.OptionMessage
 	18,  // 1: rdcli.session.LoginRequest.file_transfer:type_name -> rdcli.session.FileTransfer
-	95,  // 2: rdcli.session.LoginRequest.port_forward:type_name -> rdcli.session.PortForward
+	97,  // 2: rdcli.session.LoginRequest.port_forward:type_name -> rdcli.session.PortForward
 	17,  // 3: rdcli.session.LoginRequest.terminal:type_name -> rdcli.session.Terminal
 	16,  // 4: rdcli.session.LoginRequest.os_login:type_name -> rdcli.session.OSLogin
 	22,  // 5: rdcli.session.SupportedEncoding.i444:type_name -> rdcli.session.CodecAbility
@@ -9280,27 +9440,29 @@ var file_session_proto_depIdxs = []int32{
 	42,  // 112: rdcli.session.Message.pointer_device_event:type_name -> rdcli.session.PointerDeviceEvent
 	20,  // 113: rdcli.session.Message.auth_2fa:type_name -> rdcli.session.Auth2FA
 	47,  // 114: rdcli.session.Message.multi_clipboards:type_name -> rdcli.session.MultiClipboards
-	90,  // 115: rdcli.session.Message.terminal_action:type_name -> rdcli.session.TerminalAction
-	94,  // 116: rdcli.session.Message.terminal_response:type_name -> rdcli.session.TerminalResponse
-	101, // 117: rdcli.session.Message.port_forward_channel:type_name -> rdcli.session.PortForwardChannel
-	86,  // 118: rdcli.session.TerminalAction.open:type_name -> rdcli.session.OpenTerminal
-	88,  // 119: rdcli.session.TerminalAction.data:type_name -> rdcli.session.TerminalData
-	87,  // 120: rdcli.session.TerminalAction.resize:type_name -> rdcli.session.ResizeTerminal
-	89,  // 121: rdcli.session.TerminalAction.close:type_name -> rdcli.session.CloseTerminal
-	91,  // 122: rdcli.session.TerminalResponse.opened:type_name -> rdcli.session.TerminalOpened
-	88,  // 123: rdcli.session.TerminalResponse.data:type_name -> rdcli.session.TerminalData
-	92,  // 124: rdcli.session.TerminalResponse.closed:type_name -> rdcli.session.TerminalClosed
-	93,  // 125: rdcli.session.TerminalResponse.error:type_name -> rdcli.session.TerminalError
-	96,  // 126: rdcli.session.PortForwardChannel.open:type_name -> rdcli.session.PortForwardOpen
-	97,  // 127: rdcli.session.PortForwardChannel.opened:type_name -> rdcli.session.PortForwardOpened
-	98,  // 128: rdcli.session.PortForwardChannel.data:type_name -> rdcli.session.PortForwardData
-	99,  // 129: rdcli.session.PortForwardChannel.close:type_name -> rdcli.session.PortForwardClose
-	100, // 130: rdcli.session.PortForwardChannel.window_update:type_name -> rdcli.session.PortForwardWindowUpdate
-	131, // [131:131] is the sub-list for method output_type
-	131, // [131:131] is the sub-list for method input_type
-	131, // [131:131] is the sub-list for extension type_name
-	131, // [131:131] is the sub-list for extension extendee
-	0,   // [0:131] is the sub-list for field type_name
+	86,  // 115: rdcli.session.Message.screenshot_request:type_name -> rdcli.session.ScreenshotRequest
+	87,  // 116: rdcli.session.Message.screenshot_response:type_name -> rdcli.session.ScreenshotResponse
+	92,  // 117: rdcli.session.Message.terminal_action:type_name -> rdcli.session.TerminalAction
+	96,  // 118: rdcli.session.Message.terminal_response:type_name -> rdcli.session.TerminalResponse
+	103, // 119: rdcli.session.Message.port_forward_channel:type_name -> rdcli.session.PortForwardChannel
+	88,  // 120: rdcli.session.TerminalAction.open:type_name -> rdcli.session.OpenTerminal
+	90,  // 121: rdcli.session.TerminalAction.data:type_name -> rdcli.session.TerminalData
+	89,  // 122: rdcli.session.TerminalAction.resize:type_name -> rdcli.session.ResizeTerminal
+	91,  // 123: rdcli.session.TerminalAction.close:type_name -> rdcli.session.CloseTerminal
+	93,  // 124: rdcli.session.TerminalResponse.opened:type_name -> rdcli.session.TerminalOpened
+	90,  // 125: rdcli.session.TerminalResponse.data:type_name -> rdcli.session.TerminalData
+	94,  // 126: rdcli.session.TerminalResponse.closed:type_name -> rdcli.session.TerminalClosed
+	95,  // 127: rdcli.session.TerminalResponse.error:type_name -> rdcli.session.TerminalError
+	98,  // 128: rdcli.session.PortForwardChannel.open:type_name -> rdcli.session.PortForwardOpen
+	99,  // 129: rdcli.session.PortForwardChannel.opened:type_name -> rdcli.session.PortForwardOpened
+	100, // 130: rdcli.session.PortForwardChannel.data:type_name -> rdcli.session.PortForwardData
+	101, // 131: rdcli.session.PortForwardChannel.close:type_name -> rdcli.session.PortForwardClose
+	102, // 132: rdcli.session.PortForwardChannel.window_update:type_name -> rdcli.session.PortForwardWindowUpdate
+	133, // [133:133] is the sub-list for method output_type
+	133, // [133:133] is the sub-list for method input_type
+	133, // [133:133] is the sub-list for extension type_name
+	133, // [133:133] is the sub-list for extension extendee
+	0,   // [0:133] is the sub-list for field type_name
 }
 
 func init() { file_session_proto_init() }
@@ -9427,23 +9589,25 @@ func file_session_proto_init() {
 		(*Message_PointerDeviceEvent)(nil),
 		(*Message_Auth_2Fa)(nil),
 		(*Message_MultiClipboards)(nil),
+		(*Message_ScreenshotRequest)(nil),
+		(*Message_ScreenshotResponse)(nil),
 		(*Message_TerminalAction)(nil),
 		(*Message_TerminalResponse)(nil),
 		(*Message_PortForwardChannel)(nil),
 	}
-	file_session_proto_msgTypes[78].OneofWrappers = []any{
+	file_session_proto_msgTypes[80].OneofWrappers = []any{
 		(*TerminalAction_Open)(nil),
 		(*TerminalAction_Data)(nil),
 		(*TerminalAction_Resize)(nil),
 		(*TerminalAction_Close)(nil),
 	}
-	file_session_proto_msgTypes[82].OneofWrappers = []any{
+	file_session_proto_msgTypes[84].OneofWrappers = []any{
 		(*TerminalResponse_Opened)(nil),
 		(*TerminalResponse_Data)(nil),
 		(*TerminalResponse_Closed)(nil),
 		(*TerminalResponse_Error)(nil),
 	}
-	file_session_proto_msgTypes[89].OneofWrappers = []any{
+	file_session_proto_msgTypes[91].OneofWrappers = []any{
 		(*PortForwardChannel_Open)(nil),
 		(*PortForwardChannel_Opened)(nil),
 		(*PortForwardChannel_Data)(nil),
@@ -9456,7 +9620,7 @@ func file_session_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_session_proto_rawDesc), len(file_session_proto_rawDesc)),
 			NumEnums:      12,
-			NumMessages:   90,
+			NumMessages:   92,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

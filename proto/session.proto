@@ -769,10 +769,30 @@ message Message {
     PointerDeviceEvent pointer_device_event = 26;
     Auth2FA auth_2fa = 27;
     MultiClipboards multi_clipboards = 28;
+    ScreenshotRequest screenshot_request = 29;
+    ScreenshotResponse screenshot_response = 30;
     TerminalAction terminal_action = 31;
     TerminalResponse terminal_response = 32;
     PortForwardChannel port_forward_channel = 33;
   }
+}
+
+// ---- screenshot taken by the device ----
+
+// The device grabs the next captured frame of `display`, before encoding, and
+// answers with a lossless PNG. Needs a remote (or camera) session whose video
+// is running; peers that do not know the message ignore it.
+message ScreenshotRequest {
+  int32 display = 1;
+  // Echoed back in the response; RustDesk routes the answer by it.
+  string sid = 2;
+}
+
+message ScreenshotResponse {
+  string sid = 1;
+  // Empty on success, else the device's error text.
+  string msg = 2;
+  bytes data = 3;
 }
 
 // ---- terminal (ConnType TERMINAL) ----

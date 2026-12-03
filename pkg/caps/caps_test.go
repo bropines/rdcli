@@ -27,6 +27,9 @@ func TestGuess(t *testing.T) {
 	if w.Of(Terminal) != Unsupported || w.Reasons[Terminal] != ReasonOldVersion || w.Of(ForwardMux) != Unsupported {
 		t.Fatalf("old windows %+v", w)
 	}
+	if s := Guess("Windows", "1.5.3"); s.Of(Screenshot) != Supported || Guess("Windows", "1.4.2").Of(Screenshot) != Unknown || a.Of(Screenshot) != Unknown {
+		t.Fatalf("screenshot %+v", s)
+	}
 	m := Guess("Mac OS", "")
 	if m.OS != OSMacOS || m.Of(Terminal) != Unknown || m.Require(Terminal) != nil {
 		t.Fatalf("mac %+v", m)
@@ -83,6 +86,9 @@ func TestRefused(t *testing.T) {
 	}
 	if !c.Refused(`Unsupported display server type "tty", x11 or wayland expected`) || c.Reasons[Screen] != ReasonHeadlessLinux {
 		t.Fatalf("headless %+v", c)
+	}
+	if c.Of(Screenshot) != Unsupported {
+		t.Fatalf("headless screenshot %+v", c)
 	}
 	if c.Refused("Wrong Password") {
 		t.Fatal("a wrong password is not a refusal")

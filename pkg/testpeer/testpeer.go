@@ -8,10 +8,14 @@ package testpeer
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
 	"fmt"
+	"image"
+	"image/color"
+	"image/png"
 	"io"
 	"net"
 	"slices"
@@ -45,10 +49,14 @@ type Options struct {
 	Decline      bool // with ClickOnly: the person refuses after ApproveAfter
 	// Denied: logins of these types get "No permission of ..." (the
 	// permission is off on the device).
-	Denied   []pb.ConnType
-	TwoFA    string // the peer asks for this 2FA code after the password
-	Platform string
-	SameLAN  bool // hbbs answers with the peer's LAN address (one public IP)
+	Denied []pb.ConnType
+	// NoScreenshot: the device ignores screenshot requests (older RustDesk);
+	// ScreenshotError: it answers them with this error.
+	NoScreenshot    bool
+	ScreenshotError string
+	TwoFA           string // the peer asks for this 2FA code after the password
+	Platform        string
+	SameLAN         bool // hbbs answers with the peer's LAN address (one public IP)
 	// Devices are more IDs the fake device answers for (a fleet on one
 	// server); OfflineIDs are registered IDs hbbs reports offline.
 	Devices    []string
@@ -82,6 +90,10 @@ type Server struct {
 	KxVersions []uint32
 	// ServerKxVersions records the picked hbbs key exchange versions.
 	ServerKxVersions []uint32
+	// RemoteOptions records the options of remote desktop logins;
+	// Screenshots the displays screenshots were asked for.
+	RemoteOptions []*pb.OptionMessage
+	Screenshots   []int32
 	// FS is the device's file system.
 	FS *FS
 	// Commands records the commands run by wrapped one-shot shells.
@@ -478,6 +490,11 @@ func (s *Server) runPeer(uuid, id string, ct pb.ConnType) {
 		}
 	}
 	switch {
+	case ct == pb.ConnType_DEFAULT_CONN:
+		s.mu.Lock()
+		s.RemoteOptions = append(s.RemoteOptions, lr.GetOption())
+		s.mu.Unlock()
+		s.serveRemote(p)
 	case ct == pb.ConnType_TERMINAL:
 		s.serveTerminal(p)
 	case ct == pb.ConnType_FILE_TRANSFER:
@@ -874,3 +891,56 @@ func (s *Server) offline(id string) bool {
 
 // uuidSeq numbers relay sessions (clocks are too coarse for parallel ones).
 var uuidSeq atomic.Int64
+
+// serveRemote: a remote desktop session that sends (meaningless) video
+// frames and answers screenshot requests with a small PNG.
+func (s *Server) serveRemote(p *pconn) {
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		tick := time.NewTicker(20 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-tick.C:
+				if p.send(&pb.Message{Union: &pb.Message_VideoFrame{VideoFrame: &pb.VideoFrame{Union: &pb.VideoFrame_Rgb{Rgb: &pb.RGB{}}}}}) != nil {
+					return
+				}
+			}
+		}
+	}()
+	for {
+		m, err := p.recv()
+		if err != nil {
+			return
+		}
+		r := m.GetScreenshotRequest()
+		if r == nil {
+			continue
+		}
+		s.mu.Lock()
+		s.Screenshots = append(s.Screenshots, r.GetDisplay())
+		s.mu.Unlock()
+		if s.o.NoScreenshot {
+			continue
+		}
+		resp := &pb.ScreenshotResponse{Sid: r.GetSid(), Msg: s.o.ScreenshotError}
+		if resp.Msg == "" {
+			resp.Data = ScreenshotPNG()
+		}
+		// Another client's answer first: answers are matched by sid.
+		p.send(&pb.Message{Union: &pb.Message_ScreenshotResponse{ScreenshotResponse: &pb.ScreenshotResponse{Sid: "other", Data: []byte("x")}}})
+		p.send(&pb.Message{Union: &pb.Message_ScreenshotResponse{ScreenshotResponse: resp}})
+	}
+}
+
+// ScreenshotPNG is the picture the fake device answers with (2x2 pixels).
+func ScreenshotPNG() []byte {
+	img := image.NewRGBA(image.Rect(0, 0, 2, 2))
+	img.Set(1, 1, color.RGBA{R: 255, A: 255})
+	var b bytes.Buffer
+	png.Encode(&b, img)
+	return b.Bytes()
+}
