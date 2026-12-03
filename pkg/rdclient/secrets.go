@@ -8,6 +8,7 @@ import (
 
 	"github.com/bropines/rdcli/pkg/api"
 	"github.com/bropines/rdcli/pkg/config"
+	"github.com/bropines/rdcli/pkg/rendezvous"
 )
 
 // Secret is what logs in to a device. Neither field is ever logged.
@@ -154,6 +155,16 @@ func (b *BookSet) For(t *Target) *api.PeerCache {
 	if t.Profile == nil || t.Profile.API == "" || t.RV.Token == "" {
 		return nil
 	}
+	return b.ForProfile(t.Profile, t.RV.Token)
+}
+
+// ForProfile returns the cache for a profile's API server and a token, or
+// nil when there is none.
+func (b *BookSet) ForProfile(p *config.Server, token string) *api.PeerCache {
+	if p == nil || p.API == "" || token == "" {
+		return nil
+	}
+	t := &Target{Profile: p, RV: rendezvous.Server{Token: token}}
 	k := [2]string{t.Profile.API, t.RV.Token}
 	b.mu.Lock()
 	defer b.mu.Unlock()

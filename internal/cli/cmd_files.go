@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"sort"
 	"strings"
@@ -67,14 +68,19 @@ func openFiles(ctx context.Context, t *target, showHidden bool) (*files.Client, 
 }
 
 func runLs(ctx context.Context, args []string) error {
-	fs := newFlagSet("ls", "<device>[:path] [flags]")
+	fs := newFlagSet("ls", "<device>[:path] [flags]   |   -t SELECTOR... [:path] [flags]")
 	var cf connFlags
 	cf.register(fs, true)
 	all := fs.Bool("a", false, "include hidden files")
 	long := fs.Bool("l", false, "long listing: size and modification time")
+	var ff fleetFlags
+	ff.register(fs, "time limit for each device")
 	pos, err := parseFlags(fs, args)
 	if err != nil {
 		return err
+	}
+	if ff.active() {
+		return fleetLs(ctx, &cf, &ff, pos, *all, *long)
 	}
 	if len(pos) != 1 {
 		fs.Usage()
@@ -97,17 +103,23 @@ func runLs(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	formatListing(os.Stdout, entries, *long)
+	return nil
+}
+
+// formatListing prints entries sorted by name, like ls (-l: kind, size, time).
+func formatListing(out io.Writer, entries []files.Entry, long bool) {
 	// The device lists in directory order; sort by name like ls.
 	sort.SliceStable(entries, func(i, j int) bool {
 		return strings.ToLower(entries[i].Name) < strings.ToLower(entries[j].Name)
 	})
-	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+	w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
 	for _, e := range entries {
 		name := e.Name
 		if e.IsDir || e.IsDrive {
 			name += "/"
 		}
-		if !*long {
+		if !long {
 			fmt.Fprintln(w, name)
 			continue
 		}
@@ -130,20 +142,25 @@ func runLs(ctx context.Context, args []string) error {
 		}
 		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", kind, size, mod, name)
 	}
-	return w.Flush()
+	w.Flush()
 }
 
 func runCp(ctx context.Context, args []string) error {
-	fs := newFlagSet("cp", "[-r] <source>... <destination>   (one side is <device>:<path>)")
+	fs := newFlagSet("cp", "[-r] <source>... <destination>   (one side is <device>:<path>; with -t SELECTOR, :<path> on every device)")
 	var cf connFlags
 	cf.register(fs, true)
 	recursive := fs.Bool("r", false, "copy directories recursively")
 	resume := fs.Bool("resume", false, "continue partial files instead of starting over")
 	skip := fs.Bool("skip-existing", false, "skip files that already exist with the same size and time")
 	noHidden := fs.Bool("no-hidden", false, "leave out hidden files (dot files) when copying directories")
+	var ff fleetFlags
+	ff.register(fs, "time limit for each device")
 	pos, err := parseFlags(fs, args)
 	if err != nil {
 		return err
+	}
+	if ff.active() {
+		return fleetCp(ctx, &cf, &ff, pos, files.TransferOptions{Recursive: *recursive, ShowHidden: !*noHidden, SkipExisting: *skip, Resume: *resume})
 	}
 	if len(pos) < 2 {
 		fs.Usage()

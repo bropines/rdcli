@@ -49,6 +49,10 @@ func usagef(format string, a ...any) error { return usageError{fmt.Sprintf(forma
 func Main(args []string) int {
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
 		if len(args) > 1 {
+			if args[1] == "select" {
+				fmt.Fprint(os.Stdout, selectHelp)
+				return 0
+			}
 			return Main([]string{args[1], "--help"})
 		}
 		printUsage(os.Stdout)
@@ -137,7 +141,8 @@ func printUsage(w io.Writer) {
 		fmt.Fprintf(w, "  %-9s %s\n", c.name, c.summary)
 	}
 	io.WriteString(w, `
-Run "rdcli <command> --help" for the flags of a command.
+Run "rdcli <command> --help" for the flags of a command, "rdcli help select"
+for running on several devices at once.
 
 Examples:
   rdcli server import                     use the servers of the installed RustDesk client

@@ -34,47 +34,45 @@ func (c *PeerCache) Peers(ctx context.Context) ([]Peer, error) {
 	if stale == 0 {
 		stale = 30 * time.Minute
 	}
-	for {
-		c.mu.Lock()
-		if !c.fetched.IsZero() && time.Since(c.fetched) < ttl {
-			p := c.peers
-			c.mu.Unlock()
-			return p, nil
-		}
-		if w := c.wait; w != nil {
-			c.mu.Unlock()
-			select {
-			case <-w:
-				c.mu.Lock()
-				p, err, at := c.peers, c.err, c.fetched
-				c.mu.Unlock()
-				if err == nil || (!at.IsZero() && stale > 0 && time.Since(at) < stale) {
-					return p, nil
-				}
-				return nil, err
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			}
-		}
-		w := make(chan struct{})
-		c.wait = w
+	c.mu.Lock()
+	if !c.fetched.IsZero() && time.Since(c.fetched) < ttl {
+		p := c.peers
 		c.mu.Unlock()
-
-		peers, err := c.Client.AllPeers(ctx)
-		c.mu.Lock()
-		c.wait = nil
-		c.err = err
-		if err == nil {
-			c.peers, c.fetched = peers, time.Now()
-		}
-		p, at := c.peers, c.fetched
-		c.mu.Unlock()
-		close(w)
-		if err == nil || (!at.IsZero() && stale > 0 && time.Since(at) < stale) {
-			return p, nil
-		}
-		return nil, err
+		return p, nil
 	}
+	if w := c.wait; w != nil {
+		c.mu.Unlock()
+		select {
+		case <-w:
+			c.mu.Lock()
+			p, err, at := c.peers, c.err, c.fetched
+			c.mu.Unlock()
+			if err == nil || (!at.IsZero() && stale > 0 && time.Since(at) < stale) {
+				return p, nil
+			}
+			return nil, err
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	w := make(chan struct{})
+	c.wait = w
+	c.mu.Unlock()
+
+	peers, err := c.Client.AllPeers(ctx)
+	c.mu.Lock()
+	c.wait = nil
+	c.err = err
+	if err == nil {
+		c.peers, c.fetched = peers, time.Now()
+	}
+	p, at := c.peers, c.fetched
+	c.mu.Unlock()
+	close(w)
+	if err == nil || (!at.IsZero() && stale > 0 && time.Since(at) < stale) {
+		return p, nil
+	}
+	return nil, err
 }
 
 // Lookup finds a device's entry: the first one that has a password or a

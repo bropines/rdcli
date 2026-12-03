@@ -698,3 +698,26 @@ func (sh *Shell) takeIdle() (ShellResult, error) {
 	}
 	return res, nil
 }
+
+// Run runs one command and reports its exit code on every system: on
+// Windows it runs in a PowerShell Shell opened for it (Exec there cannot
+// tell the exit code), elsewhere through Exec. When ctx ends the command
+// is stopped and the result says TimedOut.
+func (t *Terminals) Run(ctx context.Context, o ExecOptions) (ExecResult, error) {
+	if !t.windows || o.Raw {
+		return t.Exec(ctx, o)
+	}
+	sh, err := t.OpenShell(ctx, PersistOptions{MaxOutput: o.MaxOutput})
+	if err != nil {
+		if ctx.Err() != nil || errors.Is(err, ErrNotRun) {
+			return ExecResult{}, err
+		}
+		// No PowerShell: type the command as is.
+		o.Raw = true
+		return t.Exec(ctx, o)
+	}
+	defer sh.Close()
+	res, err := sh.Run(ctx, o.Command)
+	return ExecResult{Output: res.Output, Truncated: res.Truncated, OutputBytes: int64(len(res.Output)),
+		ExitCode: res.ExitCode, ExitKnown: !res.Running && err == nil, TimedOut: res.Running}, err
+}

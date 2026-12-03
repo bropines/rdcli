@@ -22,7 +22,8 @@ const (
 	StatusConnectError Status = "connect_error" // network, relay, handshake, server config
 	StatusUnsupported  Status = "unsupported"   // the device cannot do this (no terminal on Android)
 	StatusCancelled    Status = "cancelled"
-	StatusError        Status = "error" // anything else (a file error on the device)
+	StatusNotStarted   Status = "not_started" // skipped: a canary or the failure limit stopped the run
+	StatusError        Status = "error"       // anything else (a file error on the device)
 )
 
 // Severity orders statuses from best (0) to worst, for a process exit code
@@ -35,7 +36,7 @@ func (s Status) Severity() int {
 		return 1
 	case StatusUnsupported:
 		return 2
-	case StatusCancelled:
+	case StatusCancelled, StatusNotStarted:
 		return 4
 	}
 	return 3

@@ -162,6 +162,45 @@ Remote paths use the device's own syntax (`C:\Users\me` on Windows); a
 relative path starts at the remote user's home. The device needs the file
 transfer permission.
 
+## Many devices at once
+
+`shell -c`, `ls` and `cp` run on several devices when `-t` (a selector) or
+`-T` (a file of IDs and aliases) picks them; `rdcli online` shows which are
+up.
+
+```sh
+rdcli online                                    # every known device: online or not
+rdcli shell -t office-pc -t 987654321 -c 'uptime'
+rdcli shell -t 'tag:office os:windows' -c 'ipconfig' --skip-offline
+rdcli shell -T kiosks.txt -c 'df -h /' --parallel 20 --group-output
+rdcli shell -t 'tag:kiosk' -c 'apt-get -y upgrade' --canary 2 --stop-on-fail 10%
+rdcli ls -t 'tag:office' :Desktop
+rdcli cp -t 'tag:kiosk' ./config.toml :/etc/kiosk/    # to each device
+rdcli cp -t 'tag:kiosk' :/var/log/kiosk.log ./logs    # into ./logs/<device>/
+```
+
+- Selectors: IDs and aliases, `alias:kassa-*`, `os:windows`, `tag:a,b`
+  (comma: any), `host:` `user:` `book:` `q:`, `online`/`offline`, `all`, a
+  leading `-` to negate; space-separated terms must all match. Tags, host
+  names and platforms come from the address books (after `rdcli login`).
+  `rdcli help select` has the details.
+- Each line is prefixed with `[device]`, and a summary table goes to stderr.
+  `--json` prints one JSON object per device instead (`device`, `alias`,
+  `status`, `exit_code`, `output`, `error`, `duration_s`); `--group-output`
+  prints identical output once, with the devices that gave it.
+- `--parallel 8` devices at a time; `--timeout` per device (default 60s for
+  commands); `--connect-timeout 15s` to reach and log in to one device.
+- `--canary N` runs on the first N devices first and goes on only if they all
+  succeeded; `--stop-on-fail 20%` starts no more devices once that share has
+  failed.
+- Statuses: `ok`, `exit_nonzero`, `offline`, `auth_failed`, `denied`,
+  `timeout`, `connect_error`, `unsupported` (an Android device has no
+  terminal, for example: a status, not a crash), `not_started`, `error`.
+- The password is `RDCLI_PASSWORD`, a remembered hash or the address book, per
+  device; rdcli never asks for one interactively here. On the remote side of
+  `cp` and `ls`, `:path` is on every device; a relative path starts at the
+  remote home.
+
 ## MCP server for AI agents
 
 `rdcli mcp` is a [Model Context Protocol](https://modelcontextprotocol.io)
@@ -310,7 +349,30 @@ always work this way.
 ## Exit codes
 
 `0` success; the remote shell's exit code for `shell`; `1` error; `2` bad
-command line; `130` interrupted.
+command line; `130` interrupted. Over several devices (`-t`, `-T`): `0` all
+succeeded, `1` a command failed somewhere, `3` a device could not be reached
+or could not do it.
+
+## As a Go library
+
+The packages under `pkg/` are rdcli's own building blocks and can be used by
+other programs (rdmcp uses them to manage a fleet):
+
+- `pkg/rdclient`: connecting to devices. `Client.Resolve` turns an ID or
+  alias into a target; `Client.Dial`, `Terminals`, `Files` connect with a
+  chain of secret sources (a fixed password, hashes remembered in the
+  config, the address book); `Client.Online` asks the ID servers which
+  devices are up (in batches of 5000); `Classify` maps errors to statuses;
+  `CapabilitiesOf` / `GuessCapabilities` say what a device can do.
+- `pkg/selector`: the `-t` selector language, with room for a program's own
+  keys.
+- `pkg/config`: the config file, safe to update from several processes;
+  `pkg/api`: the RustDesk API server and an address book cache.
+- `pkg/term`, `pkg/files`, `pkg/forward`: terminals and commands, file
+  transfer, port forwarding over a connection.
+- `pkg/testpeer`: a fake hbbs, hbbr and device in one process, for tests.
+
+The API is young and may change until a release says otherwise.
 
 ## Development
 

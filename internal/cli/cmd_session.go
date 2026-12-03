@@ -20,7 +20,7 @@ func init() {
 }
 
 func runShell(ctx context.Context, args []string) error {
-	fs := newFlagSet("shell", "<device> [flags]")
+	fs := newFlagSet("shell", "<device> [flags]   |   -t SELECTOR... -c COMMAND [flags]")
 	var cf connFlags
 	cf.register(fs, false)
 	persistent := fs.Bool("persistent", false, "keep the shell running on the device after disconnecting (reattach with --service)")
@@ -29,9 +29,17 @@ func runShell(ctx context.Context, args []string) error {
 	raw := fs.Bool("raw", false, "with -c: type the command as is (output includes prompts and echo; for non-POSIX shells)")
 	osUser := fs.String("os-user", "", "Windows: run the shell as this administrator account of the device (asks for its password)")
 	escape := fs.String("e", "~", `escape character at the start of a line ("none" disables)`)
+	var ff fleetFlags
+	ff.register(fs, "time limit for the command on each device (default 60s)")
 	pos, err := parseFlags(fs, args)
 	if err != nil {
 		return err
+	}
+	if ff.active() {
+		if len(pos) != 0 {
+			return usagef("with -t/-T, name no device: -t picks them")
+		}
+		return fleetExec(ctx, &cf, &ff, *command, *raw, 256<<10)
 	}
 	if len(pos) != 1 {
 		fs.Usage()
