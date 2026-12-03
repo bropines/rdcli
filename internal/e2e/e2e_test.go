@@ -15,11 +15,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bropines/rdcli/internal/forward"
-	"github.com/bropines/rdcli/internal/pb"
-	"github.com/bropines/rdcli/internal/peer"
-	"github.com/bropines/rdcli/internal/rendezvous"
-	"github.com/bropines/rdcli/internal/testpeer"
+	"github.com/bropines/rdcli/pkg/forward"
+	"github.com/bropines/rdcli/pkg/pb"
+	"github.com/bropines/rdcli/pkg/peer"
+	"github.com/bropines/rdcli/pkg/rendezvous"
+	"github.com/bropines/rdcli/pkg/testpeer"
 )
 
 type scripted struct {

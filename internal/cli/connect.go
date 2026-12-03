@@ -10,12 +10,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/bropines/rdcli/internal/api"
-	"github.com/bropines/rdcli/internal/config"
-	"github.com/bropines/rdcli/internal/pb"
-	"github.com/bropines/rdcli/internal/peer"
-	"github.com/bropines/rdcli/internal/rendezvous"
-	"github.com/bropines/rdcli/internal/term"
+	"github.com/bropines/rdcli/internal/console"
+	"github.com/bropines/rdcli/pkg/api"
+	"github.com/bropines/rdcli/pkg/config"
+	"github.com/bropines/rdcli/pkg/pb"
+	"github.com/bropines/rdcli/pkg/peer"
+	"github.com/bropines/rdcli/pkg/rendezvous"
+	"github.com/bropines/rdcli/pkg/term"
 )
 
 // connFlags are the flags every connecting command takes.
@@ -141,7 +142,7 @@ func (t *target) secrets(ctx context.Context) error {
 		return nil
 	}
 	if f.passwordStdin {
-		pw, err := term.ReadPasswordStdin()
+		pw, err := console.ReadPasswordStdin()
 		if err != nil {
 			return err
 		}
@@ -217,7 +218,7 @@ func (t *target) connect(ctx context.Context, connType pb.ConnType, login func(*
 	f := t.flags
 	var prompter peer.Prompter = f.prompter
 	if prompter == nil {
-		tp := &term.Prompter{PeerID: t.peerID, Quiet: f.quiet}
+		tp := &console.Prompter{PeerID: t.peerID, Quiet: f.quiet}
 		if f.passwordStdin || os.Getenv("RDCLI_PASSWORD") != "" {
 			tp.NoRetry = true
 		}

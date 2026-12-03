@@ -316,7 +316,7 @@ command line; `130` interrupted.
 
 ```sh
 go test ./...                       # unit tests and end-to-end tests against an in-process
-                                    # fake hbbs/hbbr/device (internal/testpeer)
+                                    # fake hbbs/hbbr/device (pkg/testpeer)
 go build ./cmd/rdcli
 ```
 

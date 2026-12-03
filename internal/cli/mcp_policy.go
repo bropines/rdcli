@@ -5,8 +5,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/bropines/rdcli/internal/config"
-	"github.com/bropines/rdcli/internal/peer"
+	"github.com/bropines/rdcli/pkg/config"
+	"github.com/bropines/rdcli/pkg/peer"
 )
 
 // capability is what an MCP client may do on a device beyond reading.

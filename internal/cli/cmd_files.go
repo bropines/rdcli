@@ -10,9 +10,9 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/bropines/rdcli/internal/files"
-	"github.com/bropines/rdcli/internal/pb"
-	"github.com/bropines/rdcli/internal/term"
+	"github.com/bropines/rdcli/internal/console"
+	"github.com/bropines/rdcli/pkg/files"
+	"github.com/bropines/rdcli/pkg/pb"
 )
 
 func init() {
@@ -186,7 +186,7 @@ func runCp(ctx context.Context, args []string) error {
 	}
 	defer done()
 
-	bar := newProgressBar(!cf.quiet && term.IsTerminal(os.Stderr))
+	bar := newProgressBar(!cf.quiet && console.IsTerminal(os.Stderr))
 	opt := files.TransferOptions{
 		Recursive: *recursive, ShowHidden: !*noHidden, SkipExisting: *skip, Resume: *resume,
 		Progress: bar.update,

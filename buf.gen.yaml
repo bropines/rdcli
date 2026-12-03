@@ -3,8 +3,8 @@ inputs:
   - directory: proto
 plugins:
   - local: ["go", "run", "google.golang.org/protobuf/cmd/protoc-gen-go"]
-    out: internal/pb
+    out: pkg/pb
     opt:
       - paths=source_relative
-      - Msession.proto=github.com/bropines/rdcli/internal/pb
-      - Mrendezvous.proto=github.com/bropines/rdcli/internal/pb
+      - Msession.proto=github.com/bropines/rdcli/pkg/pb
+      - Mrendezvous.proto=github.com/bropines/rdcli/pkg/pb

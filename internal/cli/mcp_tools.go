@@ -19,11 +19,11 @@ import (
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/bropines/rdcli/internal/api"
-	"github.com/bropines/rdcli/internal/config"
-	"github.com/bropines/rdcli/internal/files"
-	"github.com/bropines/rdcli/internal/forward"
-	"github.com/bropines/rdcli/internal/term"
+	"github.com/bropines/rdcli/pkg/api"
+	"github.com/bropines/rdcli/pkg/config"
+	"github.com/bropines/rdcli/pkg/files"
+	"github.com/bropines/rdcli/pkg/forward"
+	"github.com/bropines/rdcli/pkg/term"
 )
 
 const mcpInstructions = `rdcli controls remote devices over the RustDesk protocol.

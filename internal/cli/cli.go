@@ -14,9 +14,10 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/bropines/rdcli/internal/peer"
-	"github.com/bropines/rdcli/internal/rendezvous"
-	"github.com/bropines/rdcli/internal/term"
+	"github.com/bropines/rdcli/internal/console"
+	"github.com/bropines/rdcli/pkg/peer"
+	"github.com/bropines/rdcli/pkg/rendezvous"
+	"github.com/bropines/rdcli/pkg/term"
 )
 
 // Version is set at build time (-ldflags "-X github.com/bropines/rdcli/internal/cli.Version=...").
@@ -67,7 +68,7 @@ func Main(args []string) int {
 		go func() {
 			<-ctx.Done()
 			// A blocked prompt cannot see ctx: give the terminal back and go.
-			if term.InterruptPrompt() {
+			if console.InterruptPrompt() {
 				os.Exit(130)
 			}
 			// The first signal stops gracefully; a second one kills.

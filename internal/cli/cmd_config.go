@@ -10,10 +10,10 @@ import (
 	"strings"
 	"text/tabwriter"
 
-	"github.com/bropines/rdcli/internal/api"
-	"github.com/bropines/rdcli/internal/config"
-	"github.com/bropines/rdcli/internal/crypto"
-	"github.com/bropines/rdcli/internal/term"
+	"github.com/bropines/rdcli/internal/console"
+	"github.com/bropines/rdcli/pkg/api"
+	"github.com/bropines/rdcli/pkg/config"
+	"github.com/bropines/rdcli/pkg/crypto"
 )
 
 func init() {
@@ -99,7 +99,7 @@ func runServer(ctx context.Context, args []string) error {
 		if *cfgString != "" {
 			str := *cfgString
 			if str == "-" {
-				if str, err = term.ReadPasswordStdin(); err != nil {
+				if str, err = console.ReadPasswordStdin(); err != nil {
 					return err
 				}
 			}
@@ -212,14 +212,14 @@ func runLogin(ctx context.Context, args []string) error {
 	user := ""
 	if len(pos) > 0 {
 		user = pos[0]
-	} else if user, err = term.ReadLineTTY("Username: "); err != nil {
+	} else if user, err = console.ReadLineTTY("Username: "); err != nil {
 		return err
 	}
 	var password string
 	if *passwordStdin {
-		password, err = term.ReadPasswordStdin()
+		password, err = console.ReadPasswordStdin()
 	} else {
-		password, err = term.ReadSecretTTY("Password: ")
+		password, err = console.ReadSecretTTY("Password: ")
 	}
 	if err != nil {
 		return err
@@ -235,7 +235,7 @@ func runLogin(ctx context.Context, args []string) error {
 			if wrong {
 				label = "Wrong code. " + label
 			}
-			return term.ReadLineTTY(label)
+			return console.ReadLineTTY(label)
 		},
 	})
 	if err != nil {

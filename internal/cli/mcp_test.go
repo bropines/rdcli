@@ -17,8 +17,8 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/bropines/rdcli/internal/config"
-	"github.com/bropines/rdcli/internal/testpeer"
+	"github.com/bropines/rdcli/pkg/config"
+	"github.com/bropines/rdcli/pkg/testpeer"
 )
 
 const testDevice = "123456789"

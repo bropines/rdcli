@@ -12,7 +12,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/bropines/rdcli/internal/term"
+	"github.com/bropines/rdcli/pkg/term"
 )
 
 // mcpShell is a shell kept open between tool calls (shell_open).

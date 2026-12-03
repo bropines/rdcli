@@ -6,10 +6,11 @@ import (
 	"os"
 	"sync"
 
-	"github.com/bropines/rdcli/internal/forward"
-	"github.com/bropines/rdcli/internal/pb"
-	"github.com/bropines/rdcli/internal/peer"
-	"github.com/bropines/rdcli/internal/term"
+	"github.com/bropines/rdcli/internal/console"
+	"github.com/bropines/rdcli/pkg/forward"
+	"github.com/bropines/rdcli/pkg/pb"
+	"github.com/bropines/rdcli/pkg/peer"
+	"github.com/bropines/rdcli/pkg/term"
 )
 
 func init() {
@@ -54,7 +55,7 @@ func runShell(ctx context.Context, args []string) error {
 	}
 	var osPass string
 	if *osUser != "" {
-		if osPass, err = term.ReadSecretTTY(fmt.Sprintf("Password of %s on the device: ", *osUser)); err != nil {
+		if osPass, err = console.ReadSecretTTY(fmt.Sprintf("Password of %s on the device: ", *osUser)); err != nil {
 			return err
 		}
 	}
@@ -63,7 +64,7 @@ func runShell(ctx context.Context, args []string) error {
 		return err
 	}
 	defer s.Close("")
-	res, err := term.RunShell(ctx, s, opts)
+	res, err := console.RunShell(ctx, s, opts)
 	if err != nil {
 		return err
 	}

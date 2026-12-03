@@ -5,7 +5,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/bropines/rdcli/internal/config"
+	"github.com/bropines/rdcli/pkg/config"
 )
 
 func TestParseFlagsInterspersed(t *testing.T) {
