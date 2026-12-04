@@ -3,6 +3,7 @@ package rdclient
 import (
 	"context"
 	"encoding/base64"
+	"net/http"
 	"sync"
 	"time"
 
@@ -144,6 +145,9 @@ func DefaultSecrets(st *config.Store, b *BookSet) SecretSource {
 type BookSet struct {
 	// TTL and MaxStale configure the caches (see api.PeerCache).
 	TTL, MaxStale time.Duration
+	// HTTP makes the requests (nil: a client with a 20 s timeout and the
+	// proxy from the environment). Set it before the first use.
+	HTTP *http.Client
 
 	mu sync.Mutex
 	m  map[[2]string]*api.PeerCache
@@ -173,7 +177,7 @@ func (b *BookSet) ForProfile(p *config.Server, token string) *api.PeerCache {
 	}
 	c := b.m[k]
 	if c == nil {
-		c = &api.PeerCache{Client: &api.Client{Base: t.Profile.API, Token: t.RV.Token, ID: t.Profile.MyID, UUID: t.Profile.UUID},
+		c = &api.PeerCache{Client: &api.Client{Base: t.Profile.API, Token: t.RV.Token, ID: t.Profile.MyID, UUID: t.Profile.UUID, HTTP: b.HTTP},
 			TTL: b.TTL, MaxStale: b.MaxStale}
 		b.m[k] = c
 	}

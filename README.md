@@ -395,6 +395,8 @@ other programs (rdmcp uses them to manage a fleet):
   config, the address book); `Client.Online` asks the ID servers which
   devices are up (in batches of 5000); `Classify` maps errors to statuses;
   `NewTarget` builds a target from a server profile without a config.
+  `Client.HTTP` sets the `*http.Client` for the API server (by default
+  the proxy comes from the environment).
   `Screenshot` returns a PNG taken by the device.
   `Unreached` tells a failure before the device was reached (safe to
   retry) from one after.

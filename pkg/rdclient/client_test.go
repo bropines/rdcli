@@ -5,8 +5,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -584,5 +588,56 @@ func TestUnreached(t *testing.T) {
 	}
 	if rdclient.Unreached(context.DeadlineExceeded) || rdclient.Unreached(nil) {
 		t.Fatal("only Dial marks errors")
+	}
+}
+
+// roundTripTo sends every request to one test server, whatever its host.
+type roundTripTo struct {
+	addr string
+	n    atomic.Int32
+}
+
+func (r *roundTripTo) RoundTrip(req *http.Request) (*http.Response, error) {
+	r.n.Add(1)
+	req = req.Clone(req.Context())
+	req.URL.Scheme, req.URL.Host = "http", r.addr
+	return http.DefaultTransport.RoundTrip(req)
+}
+
+func TestClientHTTP(t *testing.T) {
+	srv := testpeer.Start(t, testpeer.Options{Password: "pw"})
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/ab/personal", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"guid":"g1"}`)
+	})
+	mux.HandleFunc("POST /api/ab/shared/profiles", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"total":0,"data":[]}`)
+	})
+	mux.HandleFunc("POST /api/ab/peers", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"total":1,"data":[{"id":"123456789","password":"pw"}]}`)
+	})
+	panel := httptest.NewServer(mux)
+	defer panel.Close()
+
+	st, _ := config.Open(filepath.Join(t.TempDir(), "config.json"))
+	st.Update(func(c *config.Config) error {
+		// Only the client's own transport reaches this host.
+		c.Servers["test"] = &config.Server{IDServer: srv.IDServer(), Key: srv.Key, API: "https://panel.invalid", Token: "tok"}
+		c.DefaultServer = "test"
+		return nil
+	})
+	rt := &roundTripTo{addr: strings.TrimPrefix(panel.URL, "http://")}
+	c := &rdclient.Client{Config: st, HTTP: &http.Client{Transport: rt, Timeout: 5 * time.Second}}
+	tg, err := c.Resolve("123456789", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	terms, err := c.Terminals(ctx(t), tg)
+	if err != nil {
+		t.Fatalf("the address book password was not found: %v", err)
+	}
+	terms.Close()
+	if rt.n.Load() == 0 {
+		t.Fatal("Client.HTTP was not used")
 	}
 }

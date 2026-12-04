@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"os"
 	"runtime"
 	"strings"
@@ -37,6 +38,11 @@ type Client struct {
 	// Books caches the address books of the profiles' API servers (nil: a
 	// shared default with a 2-minute TTL).
 	Books *BookSet
+	// HTTP makes the API server requests (address books, their passwords)
+	// of the default Books; nil: a client with a 20 s timeout and the proxy
+	// from the environment (HTTPS_PROXY, NO_PROXY). A program's own BookSet
+	// takes BookSet.HTTP instead.
+	HTTP *http.Client
 	// Logger receives progress (Info) and protocol traces (Debug); text
 	// from servers and devices in it is sanitized. nil: nothing is logged.
 	Logger *slog.Logger
@@ -108,7 +114,7 @@ var (
 
 func (c *Client) init() {
 	c.once.Do(func() {
-		c.defBooks = &BookSet{}
+		c.defBooks = &BookSet{HTTP: c.HTTP}
 		c.defStore = config.OpenMemory(nil)
 	})
 }

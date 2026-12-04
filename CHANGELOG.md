@@ -53,6 +53,9 @@ The first tagged release.
   screenshots), `NewTarget`, `Classify` and the statuses, `SessionCapabilities`.
 - `rdclient.Unreached(err)`: the device was never reached (offline, timeout,
   network), so nothing ran and a retry is safe.
+- `rdclient.Client.HTTP` and `BookSet.HTTP`: the `*http.Client` for the API
+  server (address books and their passwords), for a panel that the
+  environment's proxy cannot reach (a VPN or Tailscale address).
 - `rdclient.Pool`: one terminal and one file session per device, kept between
   operations and renewed when they end.
   - `Pool.MaxSessions` bounds the sessions kept open; the least recently
