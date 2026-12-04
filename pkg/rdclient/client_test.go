@@ -390,6 +390,150 @@ func TestPoolConcurrent(t *testing.T) {
 	}
 }
 
+func TestPoolMaxSessions(t *testing.T) {
+	srv := testpeer.Start(t, testpeer.Options{Password: "pw", Devices: []string{"222", "333"}, OfflineIDs: []string{"444"}})
+	tg := map[string]*rdclient.Target{}
+	for _, id := range []string{"123456789", "222", "333", "444"} {
+		tg[id], _ = rdclient.NewTarget(id, config.Server{IDServer: srv.IDServer(), Key: srv.Key})
+	}
+	p := &rdclient.Pool{Client: &rdclient.Client{Secrets: rdclient.StaticPassword("pw")}, Idle: -1, MaxSessions: 2}
+	defer p.Close()
+	run := func(id string) {
+		t.Helper()
+		if res, err := p.Run(ctx(t), tg[id], term.ExecOptions{Command: "echo " + id}); err != nil || res.Output != id+"\n" {
+			t.Fatalf("%s: %+v %v", id, res, err)
+		}
+		time.Sleep(2 * time.Millisecond) // a coarse clock still orders the uses
+	}
+	open := func() string {
+		st := p.Stats()
+		s := fmt.Sprintf("%d:", st.Sessions)
+		for _, d := range st.Devices {
+			if d.Terminal {
+				s += " " + d.ID
+			}
+		}
+		return s
+	}
+	run("123456789")
+	run("222")
+	run("333") // the least recently used one goes
+	if got := open(); got != "2: 222 333" {
+		t.Fatalf("open %q", got)
+	}
+	run("222")
+	run("123456789") // 333 is now the oldest
+	if got := open(); got != "2: 123456789 222" {
+		t.Fatalf("open %q", got)
+	}
+	// Busy sessions stay: two shells, and a third device goes over the bound.
+	sh1, err := p.OpenShell(ctx(t), tg["123456789"], term.PersistOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sh1.Close()
+	sh2, err := p.OpenShell(ctx(t), tg["222"], term.PersistOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run("333")
+	if got := open(); got != "3: 123456789 222 333" {
+		t.Fatalf("open %q", got)
+	}
+	st := p.Stats()
+	if d := st.Devices[0]; d.ID != "123456789" || d.Busy != 1 || d.Logins != 2 || d.TerminalUsed.IsZero() || d.Files || d.Name != "123456789" {
+		t.Fatalf("stats %+v", d)
+	}
+	// Evict ends the shell on the device; the next command logs in again.
+	if !p.Evict(tg["222"]) || p.Evict(tg["222"]) {
+		t.Fatal("evict")
+	}
+	if _, err := sh2.Run(ctx(t), "echo x"); err == nil {
+		t.Fatal("a shell on an evicted device still runs")
+	}
+	sh2.Close()
+	run("222")
+	if d := p.Stats().Devices[1]; d.ID != "222" || d.Logins != 2 || d.Busy != 0 {
+		t.Fatalf("after evict %+v", d)
+	}
+	// A failed login is kept for Stats.
+	if _, err := p.Run(ctx(t), tg["444"], term.ExecOptions{Command: "echo"}); err == nil {
+		t.Fatal("offline device ran")
+	}
+	if d := p.Stats().Devices[3]; d.ID != "444" || d.LastError == "" || d.LastErrorAt.IsZero() || d.Terminal {
+		t.Fatalf("offline %+v", d)
+	}
+}
+
+// TestPoolMaxSessionsRace hammers a bounded pool from many goroutines (run
+// it with -race): every command must succeed although sessions are closed
+// under it.
+func TestPoolMaxSessionsRace(t *testing.T) {
+	ids := []string{"123456789", "222", "333", "555"}
+	srv := testpeer.Start(t, testpeer.Options{Password: "pw", Devices: ids[1:], Files: map[string]string{"/home/alice/a.txt": "a"}})
+	p := &rdclient.Pool{Client: &rdclient.Client{Secrets: rdclient.StaticPassword("pw")}, Idle: -1, MaxSessions: 2}
+	defer p.Close()
+	tg := make([]*rdclient.Target, len(ids))
+	for i, id := range ids {
+		tg[i], _ = rdclient.NewTarget(id, config.Server{IDServer: srv.IDServer(), Key: srv.Key})
+	}
+	var wg sync.WaitGroup
+	errs := make(chan error, 200)
+	for i := range 60 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			d := tg[i%len(tg)]
+			var err error
+			switch i % 6 {
+			case 0, 1, 2:
+				var res term.ExecResult
+				res, err = p.Run(ctx(t), d, term.ExecOptions{Command: "echo " + d.ID})
+				if err == nil && res.Output != d.ID+"\n" {
+					err = fmt.Errorf("output %q", res.Output)
+				}
+			case 3:
+				err = p.WithFiles(ctx(t), d, func(c *files.Client) error {
+					_, err := c.List(ctx(t), "/home/alice", false)
+					return err
+				})
+			case 4:
+				var sh *rdclient.Shell
+				if sh, err = p.OpenShell(ctx(t), d, term.PersistOptions{}); err == nil {
+					var res term.ShellResult
+					res, err = sh.Run(ctx(t), "echo s")
+					if err == nil && res.Output != "s\n" {
+						err = fmt.Errorf("shell output %q", res.Output)
+					}
+					sh.Close()
+				}
+			case 5:
+				p.Stats()
+				p.CloseIdle(time.Hour)
+			}
+			if err != nil {
+				errs <- fmt.Errorf("%d on %s: %w", i, d.ID, err)
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Error(err)
+	}
+	// With nothing busy any more, one more login brings the pool back to the bound.
+	if _, err := p.Run(ctx(t), tg[0], term.ExecOptions{Command: "echo end"}); err != nil {
+		t.Fatal(err)
+	}
+	p.Evict(tg[0])
+	if _, err := p.Run(ctx(t), tg[0], term.ExecOptions{Command: "echo end"}); err != nil {
+		t.Fatal(err)
+	}
+	if st := p.Stats(); st.Sessions > 2 {
+		t.Fatalf("%d sessions open, bound 2: %+v", st.Sessions, st.Devices)
+	}
+}
+
 func TestScreenshot(t *testing.T) {
 	srv := testpeer.Start(t, testpeer.Options{Password: "pw"})
 	tg, _ := rdclient.NewTarget("123456789", config.Server{IDServer: srv.IDServer(), Key: srv.Key})
@@ -422,5 +566,23 @@ func TestScreenshot(t *testing.T) {
 	defer cancel()
 	if _, err := c.Screenshot(short, tg, 0); rdclient.Classify(err) != rdclient.StatusTimeout {
 		t.Fatalf("no answer: %v (%s)", err, rdclient.Classify(err))
+	}
+}
+
+func TestUnreached(t *testing.T) {
+	srv := testpeer.Start(t, testpeer.Options{Password: "pw", OfflineIDs: []string{"444"}})
+	dial := func(id, pw string) error {
+		tg, _ := rdclient.NewTarget(id, config.Server{IDServer: srv.IDServer(), Key: srv.Key})
+		_, err := (&rdclient.Client{Secrets: rdclient.StaticPassword(pw)}).Terminals(ctx(t), tg)
+		return err
+	}
+	if err := dial("444", "pw"); !rdclient.Unreached(err) || rdclient.Classify(err) != rdclient.StatusOffline {
+		t.Fatalf("offline: %v", err)
+	}
+	if err := dial("123456789", "wrong"); err == nil || rdclient.Unreached(err) {
+		t.Fatalf("wrong password: %v", err)
+	}
+	if rdclient.Unreached(context.DeadlineExceeded) || rdclient.Unreached(nil) {
+		t.Fatal("only Dial marks errors")
 	}
 }

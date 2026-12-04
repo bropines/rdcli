@@ -47,6 +47,9 @@ type fleetFlags struct {
 	stopOnFail     string
 	json           bool
 	groupOutput    bool
+	retry          int
+	retryDelay     time.Duration
+	rerun          string
 }
 
 func (ff *fleetFlags) register(fs *flag.FlagSet, timeoutHelp string) {
@@ -60,9 +63,12 @@ func (ff *fleetFlags) register(fs *flag.FlagSet, timeoutHelp string) {
 	fs.StringVar(&ff.stopOnFail, "stop-on-fail", "", "with -t/-T: start no more devices once this share has failed (like 20%)")
 	fs.BoolVar(&ff.json, "json", false, "with -t/-T: print one JSON object per device (NDJSON) instead of text")
 	fs.BoolVar(&ff.groupOutput, "group-output", false, "with -t/-T: print identical output once, with the devices that gave it")
+	fs.IntVar(&ff.retry, "retry", 0, "with -t/-T: try devices that could not be reached (offline, timed out, network) again, up to N times; a command that ran is never repeated")
+	fs.DurationVar(&ff.retryDelay, "retry-delay", 10*time.Second, "with --retry: wait between rounds of retries")
+	fs.StringVar(&ff.rerun, "rerun", "", "run on the devices a previous --json report (a file, - for stdin) left undone: not_started, offline, timeout, connect_error, cancelled")
 }
 
-func (ff *fleetFlags) active() bool { return len(ff.targets) > 0 || ff.file != "" }
+func (ff *fleetFlags) active() bool { return len(ff.targets) > 0 || ff.file != "" || ff.rerun != "" }
 
 // fleetDevice is one selected device.
 type fleetDevice struct {
@@ -83,6 +89,9 @@ type fleetResult struct {
 	Duration float64         `json:"duration_s"`
 	// Truncated: the output was cut to --max-output.
 	Truncated bool `json:"truncated,omitempty"`
+	// Attempts: the device was tried this many times (--retry; shown when
+	// more than one).
+	Attempts int `json:"attempts,omitempty"`
 
 	name string
 }
@@ -129,6 +138,17 @@ func (ff *fleetFlags) selectDevices(ctx context.Context, cf *connFlags) ([]*flee
 		if listed, err = readTargetsFile(ff.file); err != nil {
 			return nil, err
 		}
+	}
+	if ff.rerun != "" {
+		ids, err := readRerun(ff.rerun)
+		if err != nil {
+			return nil, err
+		}
+		if len(ids) == 0 && len(listed) == 0 && len(exprs) == 0 {
+			cf.logf("nothing to run again in %s: every device there succeeded or failed for good", ff.rerun)
+			return nil, exitError{0}
+		}
+		listed = append(listed, ids...)
 	}
 	// A list of plain IDs needs no inventory.
 	needInventory := false
@@ -343,7 +363,8 @@ type fleetJob func(ctx context.Context, d *fleetDevice) fleet.Result
 // run works on the devices (fleet.Run) and reports; its error carries the
 // exit code.
 func (ff *fleetFlags) run(ctx context.Context, cf *connFlags, devs []*fleetDevice, job fleetJob) error {
-	o := fleet.Options{Parallel: max(ff.parallel, 1), Canary: ff.canary, SkipOffline: ff.skipOffline}
+	o := fleet.Options{Parallel: max(ff.parallel, 1), Canary: ff.canary, SkipOffline: ff.skipOffline,
+		Retry: max(ff.retry, 0), RetryDelay: ff.retryDelay}
 	if s := strings.TrimSpace(ff.stopOnFail); s != "" {
 		v, err := strconv.ParseFloat(strings.TrimSuffix(s, "%"), 64)
 		if err != nil || v < 0 || v > 100 {
@@ -391,8 +412,12 @@ func (ff *fleetFlags) run(ctx context.Context, cf *connFlags, devs []*fleetDevic
 }
 
 func toFleetResult(d *fleetDevice, r fleet.Result) fleetResult {
-	return fleetResult{ID: r.ID, Alias: r.Alias, Status: r.Status, ExitCode: r.ExitCode, Output: r.Output, Error: r.Err,
+	fr := fleetResult{ID: r.ID, Alias: r.Alias, Status: r.Status, ExitCode: r.ExitCode, Output: r.Output, Error: r.Err,
 		Duration: r.Duration.Round(10 * time.Millisecond).Seconds(), Truncated: r.Truncated, name: d.name()}
+	if r.Attempts > 1 {
+		fr.Attempts = r.Attempts
+	}
+	return fr
 }
 
 // fleetOutput prints results as devices finish and the summary at the end.
@@ -545,11 +570,11 @@ func printSummary(out io.Writer, rs []fleetResult) {
 
 // failResult turns an error into a result.
 func failResult(err error) fleet.Result {
-	return fleet.Result{Status: rdclient.Classify(err), Err: humanize(err)}
+	return fleet.Result{Status: rdclient.Classify(err), Err: humanize(err), Retry: rdclient.Unreached(err)}
 }
 
 // selectHelp is "rdcli help select".
-const selectHelp = `Picking devices with -t (shell -c, ls, cp, online)
+const selectHelp = `Picking devices with -t (shell -c, ls, cp, screenshot, online)
 
   -t 123456789 -t office-pc      IDs and aliases (-t repeats)
   -t 123456789,987654321         the same, in one selector
@@ -576,3 +601,47 @@ or an error on the device); 3 a device could not be reached or could not do
 it (offline, wrong password, refused, timed out, no terminal, not started); 2 bad
 command line.
 `
+
+// rerunStatuses are the outcomes --rerun runs again: the device was not
+// reached or not tried.
+var rerunStatuses = map[rdclient.Status]bool{
+	rdclient.StatusNotStarted: true, rdclient.StatusOffline: true, rdclient.StatusTimeout: true,
+	rdclient.StatusConnectError: true, rdclient.StatusCancelled: true,
+}
+
+// readRerun reads a --json report (NDJSON) and returns the devices to run
+// again; lines that are not JSON results (a summary, a blank line) are
+// skipped.
+func readRerun(path string) ([]string, error) {
+	var r io.Reader = os.Stdin
+	if path != "-" {
+		f, err := os.Open(path)
+		if err != nil {
+			return nil, err
+		}
+		defer f.Close()
+		r = f
+	}
+	var ids []string
+	results := 0
+	sc := bufio.NewScanner(r)
+	sc.Buffer(make([]byte, 64<<10), 64<<20) // a line holds a device's whole output
+	for sc.Scan() {
+		var fr fleetResult
+		line := strings.TrimSpace(sc.Text())
+		if !strings.HasPrefix(line, "{") || json.Unmarshal([]byte(line), &fr) != nil || fr.ID == "" || fr.Status == "" {
+			continue
+		}
+		results++
+		if rerunStatuses[fr.Status] {
+			ids = append(ids, fr.ID)
+		}
+	}
+	if err := sc.Err(); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	if results == 0 {
+		return nil, usagef("--rerun %s: no device results in it (it takes the output of --json)", path)
+	}
+	return ids, nil
+}

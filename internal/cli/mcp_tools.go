@@ -122,6 +122,10 @@ Windows devices: the command runs in PowerShell. Default time limit %s; the comm
 				Description: fmt.Sprintf("Copy a file or, with recursive, a folder from the local folder %s (local_path is relative to it) to a device (needs write). Existing remote files are kept unless overwrite is set.", s.lim.localRoot)}, s.toolUpload)
 		}
 	}
+	if s.policy.anyGrants(capScreen) {
+		addTool(srv, &mcp.Tool{Name: "screenshot", Annotations: &mcp.ToolAnnotations{Title: "Screenshot", ReadOnlyHint: true, OpenWorldHint: boolPtr(true)},
+			Description: "Take a screenshot of a device's screen (needs screen) and return it as a PNG image. The person at the device sees a remote connection for about a second. A device that cannot capture its screen (Linux without a display, the Wayland login screen, portable RustDesk at the Windows login screen) refuses; RustDesk before 1.5.3 may not answer."}, s.toolScreenshot)
+	}
 	if s.policy.anyGrants(capForward) {
 		addTool(srv, &mcp.Tool{Name: "forward_open", Annotations: &mcp.ToolAnnotations{Title: "Open a port forward", DestructiveHint: boolPtr(false), OpenWorldHint: boolPtr(true)},
 			Description: "Forward a local port on 127.0.0.1 to host:port as seen from the device (needs forward; localhost is the device itself). It stays open until forward_close or until rdcli mcp ends. local_port 0 picks a free port."}, s.toolForwardOpen)
@@ -933,4 +937,42 @@ func homeRelative(p string, win bool) string {
 		return "~"
 	}
 	return "~" + sep + p
+}
+
+// --- screenshot
+
+type screenshotIn struct {
+	Device  deviceRef `json:"device"`
+	Display *int      `json:"display,omitempty" jsonschema:"display number (default: the one the device shows first)"`
+}
+
+type screenshotOut struct {
+	Device string `json:"device"`
+	Bytes  int    `json:"bytes"`
+	Format string `json:"format"`
+}
+
+func (s *mcpServer) toolScreenshot(ctx context.Context, _ *mcp.CallToolRequest, in screenshotIn) (*mcp.CallToolResult, screenshotOut, error) {
+	d, err := s.device(string(in.Device), capScreen)
+	if err != nil {
+		return nil, screenshotOut{}, err
+	}
+	display := -1
+	if in.Display != nil {
+		if *in.Display < 0 {
+			return nil, screenshotOut{}, fmt.Errorf("bad display %d", *in.Display)
+		}
+		display = *in.Display
+	}
+	s.logf("screenshot %s (display %d)", d.id, display)
+	t, err := d.target(ctx)
+	if err != nil {
+		return nil, screenshotOut{}, toolErr(err)
+	}
+	png, err := t.client.Screenshot(ctx, t.Target, display)
+	if err != nil {
+		return nil, screenshotOut{}, toolErr(err)
+	}
+	out := screenshotOut{Device: d.id, Bytes: len(png), Format: "png"}
+	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.ImageContent{Data: png, MIMEType: "image/png"}}}, out, nil
 }

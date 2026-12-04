@@ -468,7 +468,7 @@ func TestParseAllow(t *testing.T) {
 	if p.devices["444555666"] == nil {
 		t.Fatalf("an id with spaces: %v", p.describe())
 	}
-	if got := p.caps("777").list(); !slices.Equal(got, []string{"read", "exec", "write", "forward"}) {
+	if got := p.caps("777").list(); !slices.Equal(got, []string{"read", "exec", "write", "forward", "screen"}) {
 		t.Fatalf("777 %v", got)
 	}
 	if got := p.caps("999").list(); !slices.Equal(got, []string{"read"}) {
@@ -736,5 +736,36 @@ func TestHomeRelative(t *testing.T) {
 		if got := homeRelative(c.in, c.win); got != c.want {
 			t.Errorf("homeRelative(%q, %v) = %q, want %q", c.in, c.win, got, c.want)
 		}
+	}
+}
+
+func TestMCPScreenshot(t *testing.T) {
+	e := startMCP(t, testpeer.Options{}, []string{testDevice + "=screen", "555"}, defaultLimits(), nil)
+	if got := e.tools(); !slices.Contains(got, "screenshot") || slices.Contains(got, "exec") {
+		t.Fatalf("tools %v", got)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	res, err := e.cs.CallTool(ctx, &mcp.CallToolParams{Name: "screenshot", Arguments: map[string]any{"device": testDevice}})
+	if err != nil || res.IsError || len(res.Content) != 1 {
+		t.Fatalf("%+v %v", res, err)
+	}
+	img, ok := res.Content[0].(*mcp.ImageContent)
+	if !ok || img.MIMEType != "image/png" || !bytes.Equal(img.Data, testpeer.ScreenshotPNG()) {
+		t.Fatalf("content %#v", res.Content[0])
+	}
+	var out screenshotOut
+	b, _ := json.Marshal(res.StructuredContent)
+	if json.Unmarshal(b, &out); out.Bytes != len(testpeer.ScreenshotPNG()) || out.Format != "png" {
+		t.Fatalf("structured %s", b)
+	}
+	e.mustFail("screenshot", map[string]any{"device": "555"}, "--allow 555=screen")
+	e.mustFail("screenshot", map[string]any{"device": testDevice, "display": -2}, "bad display")
+	// read does not include screen; all does.
+	if e := startMCP(t, testpeer.Options{}, []string{testDevice}, defaultLimits(), nil); slices.Contains(e.tools(), "screenshot") {
+		t.Fatal("screenshot offered without screen")
+	}
+	if e := startMCP(t, testpeer.Options{}, []string{"*=all"}, defaultLimits(), nil); !slices.Contains(e.tools(), "screenshot") {
+		t.Fatal("all does not include screen")
 	}
 }

@@ -218,4 +218,58 @@ func TestScreenshotCommand(t *testing.T) {
 	if b, err := os.ReadFile(out); err != nil || !bytes.Equal(b, testpeer.ScreenshotPNG()) {
 		t.Fatalf("%d bytes, %v", len(b), err)
 	}
+	// Several devices: dir/<device>.png, the offline one reported.
+	dir := filepath.Join(t.TempDir(), "shots")
+	stdout, _, code := runCLI(t, "screenshot", "-q", "-t", "alpha", "-t", "beta", "-t", "delta", "-o", dir)
+	if code != exitFleetUnreachable || !strings.Contains(stdout, "[delta] rdcli: the device is offline") {
+		t.Fatalf("code %d, out %q", code, stdout)
+	}
+	for _, name := range []string{"alpha", "beta"} {
+		if b, err := os.ReadFile(filepath.Join(dir, name+".png")); err != nil || !bytes.Equal(b, testpeer.ScreenshotPNG()) {
+			t.Fatalf("%s: %d bytes, %v", name, len(b), err)
+		}
+	}
+	if _, _, code = runCLI(t, "screenshot", "-t", "alpha", "-o", out); code != 2 {
+		t.Fatalf("-o a file with -t: code %d", code)
+	}
+}
+
+func TestFleetRetryAndRerun(t *testing.T) {
+	srv := startFleet(t)
+
+	// delta comes online while the run waits to try it again.
+	go func() { time.Sleep(300 * time.Millisecond); srv.SetOnline("444", true) }()
+	out, errOut, code := runCLI(t, "shell", "--json", "--retry", "2", "--retry-delay", "1s", "-t", "alpha", "-t", "delta", "-c", "echo hi")
+	rs := ndjson(t, out)
+	if code != 0 || rs["delta"]["status"] != "ok" || rs["delta"]["attempts"] != 2.0 || rs["alpha"]["attempts"] != nil {
+		t.Fatalf("code %d, out %q, err %q", code, out, errOut)
+	}
+
+	// A report with delta offline: --rerun runs only delta.
+	srv.SetOnline("444", false)
+	out, _, code = runCLI(t, "shell", "--json", "-t", "alpha", "-t", "delta", "-t", "beta", "-c", "code 4")
+	if code != exitFleetUnreachable {
+		t.Fatalf("code %d, out %q", code, out)
+	}
+	report := filepath.Join(t.TempDir(), "report.ndjson")
+	os.WriteFile(report, []byte(out+"\nnot json\n"), 0o644)
+	srv.SetOnline("444", true)
+	out, _, code = runCLI(t, "shell", "-q", "--rerun", report, "-c", "echo again")
+	if code != 0 || out != "[delta] again\n" {
+		t.Fatalf("rerun: code %d, out %q", code, out)
+	}
+
+	// Nothing left to do is no error; a file without results is.
+	done := filepath.Join(t.TempDir(), "done.ndjson")
+	os.WriteFile(done, []byte(`{"device":"123456789","alias":"alpha","status":"ok","duration_s":0.1}`+"\n"), 0o644)
+	if _, errOut, code = runCLI(t, "shell", "--rerun", done, "-c", "x"); code != 0 {
+		t.Fatalf("nothing to rerun: code %d, %q", code, errOut)
+	}
+	if _, _, code = runCLI(t, "shell", "--rerun", report+".missing", "-c", "x"); code != 1 {
+		t.Fatalf("missing report: code %d", code)
+	}
+	os.WriteFile(done, []byte("hello\n"), 0o644)
+	if _, _, code = runCLI(t, "shell", "--rerun", done, "-c", "x"); code != 2 {
+		t.Fatalf("not a report: code %d", code)
+	}
 }

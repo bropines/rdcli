@@ -314,7 +314,7 @@ func (c *Client) Dial(ctx context.Context, t *Target, k Kind) (*peer.Session, er
 		if cp, r, ok := caps.Refusal(err.Error()); ok && errors.As(err, &pe) {
 			err = &caps.UnsupportedError{Capability: cp, Reason: r, Why: pe.Msg + " (turned off in the device's RustDesk settings)", Err: err}
 		}
-		return nil, err
+		return nil, markUnreached(err)
 	}
 	if pi := s.PeerInfo; pi != nil {
 		c.debugf("logged in to %s@%s (%s, RustDesk %s, key exchange v%d)", pi.GetUsername(), pi.GetHostname(), pi.GetPlatform(), pi.GetVersion(), s.KxVersion)

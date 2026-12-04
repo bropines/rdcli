@@ -79,6 +79,8 @@ type Server struct {
 	hbbr    net.Listener
 	mu      sync.Mutex
 	waiting map[string]net.Conn
+	flipMu  sync.Mutex
+	flipped map[string]bool // SetOnline
 	pairs   map[string]chan net.Conn
 	// Logins counts successful peer logins.
 	Logins int
@@ -881,11 +883,17 @@ func BurstServer(t testing.TB, n int) string {
 
 // known: the fake device answers for id.
 func (s *Server) known(id string) bool {
+	if on, ok := s.flip(id); ok && on {
+		return true
+	}
 	return id == s.o.PeerID || slices.Contains(s.o.Devices, id)
 }
 
 // offline: hbbs reports id offline.
 func (s *Server) offline(id string) bool {
+	if on, ok := s.flip(id); ok {
+		return !on
+	}
 	return s.o.Offline && id == s.o.PeerID || slices.Contains(s.o.OfflineIDs, id)
 }
 
@@ -943,4 +951,22 @@ func ScreenshotPNG() []byte {
 	var b bytes.Buffer
 	png.Encode(&b, img)
 	return b.Bytes()
+}
+
+// SetOnline brings a device online (answering like the others) or takes it
+// offline while the server runs.
+func (s *Server) SetOnline(id string, on bool) {
+	s.flipMu.Lock()
+	defer s.flipMu.Unlock()
+	if s.flipped == nil {
+		s.flipped = map[string]bool{}
+	}
+	s.flipped[id] = on
+}
+
+func (s *Server) flip(id string) (on, ok bool) {
+	s.flipMu.Lock()
+	defer s.flipMu.Unlock()
+	on, ok = s.flipped[id]
+	return on, ok
 }

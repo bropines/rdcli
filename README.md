@@ -167,16 +167,21 @@ transfer permission.
 ```sh
 rdcli screenshot 123456789                 # 123456789-<time>.png
 rdcli screenshot office-pc -o screen.png --display 1
+rdcli screenshot -t 'tag:kiosk' -o shots        # shots/<device>.png for each
 ```
 
 The device takes the picture itself and sends a lossless PNG (RustDesk
 1.5.3 was tried; older versions may not answer, and rdcli gives up after 15
 seconds). rdcli opens a remote desktop session for about a second, with no
-audio, clipboard or input: the person at the device sees the connection.
+audio, clipboard or input. **The person at the device sees that connection**
+(RustDesk shows that a remote session is connected), so tell people before
+taking screenshots of their screens. With
+`-t` the pictures go into a folder as `<device>.png`, with the usual report
+of the devices below.
 
 ## Many devices at once
 
-`shell -c`, `ls` and `cp` run on several devices when `-t` (a selector) or
+`shell -c`, `ls`, `cp` and `screenshot` run on several devices when `-t` (a selector) or
 `-T` (a file of IDs and aliases) picks them; `rdcli online` shows which are
 up.
 
@@ -189,6 +194,8 @@ rdcli shell -t 'tag:kiosk' -c 'apt-get -y upgrade' --canary 2 --stop-on-fail 10%
 rdcli ls -t 'tag:office' :Desktop
 rdcli cp -t 'tag:kiosk' ./config.toml :/etc/kiosk/    # to each device
 rdcli cp -t 'tag:kiosk' :/var/log/kiosk.log ./logs    # into ./logs/<device>/
+rdcli shell -t 'tag:office' -c 'gpupdate /force' --json --retry 3 > run.ndjson
+rdcli shell --rerun run.ndjson -c 'gpupdate /force'   # only those left undone
 ```
 
 - Selectors: IDs and aliases, `alias:kassa-*`, `os:windows`, `tag:a,b`
@@ -198,13 +205,20 @@ rdcli cp -t 'tag:kiosk' :/var/log/kiosk.log ./logs    # into ./logs/<device>/
   `rdcli help select` has the details.
 - Each line is prefixed with `[device]`, and a summary table goes to stderr.
   `--json` prints one JSON object per device instead (`device`, `alias`,
-  `status`, `exit_code`, `output`, `error`, `duration_s`); `--group-output`
+  `status`, `exit_code`, `output`, `error`, `duration_s`, and `attempts`
+  after a retry); `--group-output`
   prints identical output once, with the devices that gave it.
 - `--parallel 8` devices at a time; `--timeout` per device (default 60s for
   commands); `--connect-timeout 15s` to reach and log in to one device.
 - `--canary N` runs on the first N devices first and goes on only if they all
   succeeded; `--stop-on-fail 20%` starts no more devices once that share has
   failed.
+- `--retry N` tries devices that were not reached (offline, a timeout or a
+  network failure while connecting) again, up to N times, in rounds after
+  the others, `--retry-delay 10s` apart; a command that ran is never
+  repeated. `--rerun run.ndjson` takes an earlier `--json` report and runs
+  only on the devices it left undone (`not_started`, `offline`, `timeout`,
+  `connect_error`, `cancelled`).
 - Statuses: `ok`, `exit_nonzero`, `offline`, `auth_failed`, `denied`,
   `declined` (the person at the device refused), `approval_required` (the
   device has no permanent password: rdcli does not wait for a person here),
@@ -226,6 +240,7 @@ files and forwards ports. Nothing is allowed until you name the devices:
 ```sh
 rdcli mcp --allow office                        # office: read only
 rdcli mcp --allow office=exec,write --allow 123456789
+rdcli mcp --allow kiosk=screen                  # may also take screenshots
 rdcli mcp --allow '*'                           # every device, read only
 ```
 
@@ -238,6 +253,7 @@ several devices fit in one option separated by `;`. Every allowed device may
 | `exec` | `shell_open`, `shell_exec`, `shell_read`, `shell_send`, `shell_list`, `shell_close`: shell sessions; `exec`: one command in a fresh shell |
 | `write` | `write_file`, `mkdir` (and `upload`, see `--local-root`) |
 | `forward` | `forward_open`, `forward_list`, `forward_close` |
+| `screen` | `screenshot`: a PNG of the device's screen (the person at the device sees a connection for about a second) |
 | `all` | all of them |
 
 Always there: `servers`, `devices`, `device_info`, `list_dir`, `read_file`.
@@ -380,11 +396,16 @@ other programs (rdmcp uses them to manage a fleet):
   devices are up (in batches of 5000); `Classify` maps errors to statuses;
   `NewTarget` builds a target from a server profile without a config.
   `Screenshot` returns a PNG taken by the device.
+  `Unreached` tells a failure before the device was reached (safe to
+  retry) from one after.
   `Pool` keeps one terminal and one file session per device between
-  operations (rdcli mcp runs on it).
+  operations (rdcli mcp runs on it); `MaxSessions` bounds the sessions kept
+  open (the least recently used idle ones are closed first), `Stats`
+  reports them per device (open, busy, logins, last error) and `Evict`
+  drops a device's sessions.
 - `pkg/fleet`: runs a job on many devices: parallel, canaries, stop after
-  a share failed, a process-wide limit, results in order (rdcli -t runs on
-  it).
+  a share failed, a process-wide limit, retries of devices that were not
+  reached (`Options.Retry`), results in order (rdcli -t runs on it).
 - `pkg/caps`: what a device can do (terminal, files, forwarding, screen,
   screenshots),
   from what it announced at login or guessed from inventory data, with a
@@ -398,7 +419,9 @@ other programs (rdmcp uses them to manage a fleet):
   transfer, port forwarding over a connection.
 - `pkg/testpeer`: a fake hbbs, hbbr and device in one process, for tests.
 
-The API is young and may change until a release says otherwise.
+Versions are tagged (`go get github.com/bropines/rdcli@v0.1.0`); while they
+are 0.x the API may still change between minor versions, and
+[CHANGELOG.md](CHANGELOG.md) says what changed.
 
 ## Development
 

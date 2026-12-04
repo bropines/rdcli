@@ -79,11 +79,11 @@ func parseByteSize(s string) (int64, error) {
 }
 
 func runMCP(ctx context.Context, args []string) error {
-	fs := newFlagSet("mcp", "--allow DEVICE[=exec,write,forward] [--allow ...] [flags]")
+	fs := newFlagSet("mcp", "--allow DEVICE[=exec,write,forward,screen] [--allow ...] [flags]")
 	var cf connFlags
 	cf.register(fs, false)
 	var allow multiFlag
-	fs.Var(&allow, "allow", `device the agent may use: id, alias or "*", read-only unless =exec,write,forward or =all follows (repeatable)`)
+	fs.Var(&allow, "allow", `device the agent may use: id, alias or "*", read-only unless =exec,write,forward,screen or =all follows (repeatable)`)
 	lim := mcpLimits{}
 	maxOutput, maxRead, maxWrite, maxTransfer := byteSize(256<<10), byteSize(1<<20), byteSize(10<<20), byteSize(1<<30)
 	fs.Var(&maxOutput, "max-output", "output kept of one command (start and end)")

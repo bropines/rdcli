@@ -17,9 +17,10 @@ const (
 	capExec    capability = "exec" // run commands
 	capWrite   capability = "write"
 	capForward capability = "forward"
+	capScreen  capability = "screen" // screenshots: the screen may show anything
 )
 
-var allCaps = []capability{capRead, capExec, capWrite, capForward}
+var allCaps = []capability{capRead, capExec, capWrite, capForward, capScreen}
 
 type capSet map[capability]bool
 
@@ -43,7 +44,7 @@ type mcpPolicy struct {
 
 // parseAllow reads --allow entries: DEVICE[=CAP,CAP...], DEVICE an id, an
 // alias from the config, or "*" for every device; CAP exec, write,
-// forward, read, or all.
+// forward, screen, read, or all.
 func parseAllow(entries []string, cfg *config.Config) (*mcpPolicy, error) {
 	p := &mcpPolicy{devices: map[string]capSet{}}
 	for _, e := range entries {
@@ -58,14 +59,14 @@ func parseAllow(entries []string, cfg *config.Config) (*mcpPolicy, error) {
 				c = strings.ToLower(strings.TrimSpace(c))
 				switch capability(c) {
 				case "":
-				case capRead, capExec, capWrite, capForward:
+				case capRead, capExec, capWrite, capForward, capScreen:
 					caps[capability(c)] = true
 				case "all":
 					for _, k := range allCaps {
 						caps[k] = true
 					}
 				default:
-					return nil, fmt.Errorf("--allow %q: unknown capability %q (exec, write, forward, all)", item, c)
+					return nil, fmt.Errorf("--allow %q: unknown capability %q (exec, write, forward, screen, all)", item, c)
 				}
 			}
 			var dst capSet

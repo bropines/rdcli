@@ -32,5 +32,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag || github.ref_name }}
         run: |
-          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "rdcli ${TAG#v}" --notes "rdcli ${TAG#v}"
+          # The notes are the version's section of CHANGELOG.md.
+          awk -v v="${TAG#v}" '/^## /{p = ($2 == v)} p && !/^## /' CHANGELOG.md > notes.md
+          [ -s notes.md ] || echo "rdcli ${TAG#v}" > notes.md
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "rdcli ${TAG#v}" --notes-file notes.md
           gh release upload "$TAG" dist/* --clobber

@@ -28,6 +28,13 @@ type Options struct {
 	// Limiter bounds the jobs running at once across runs (a process-wide
 	// limit); nil: none beyond Parallel.
 	Limiter Limiter
+	// Retry: a device that was not reached (offline, or a Result with
+	// Retry set: see Fail) is tried again up to Retry times. Retries come in
+	// rounds after the other devices are done, RetryDelay apart (default
+	// 10 s). Only the final result counts for Canary and StopOnFail and is
+	// passed to onResult. A command that ran and failed is never repeated.
+	Retry      int
+	RetryDelay time.Duration
 }
 
 // Limiter hands out slots for jobs.
@@ -60,14 +67,20 @@ type Result struct {
 	Output      string
 	Truncated   bool
 	OutputBytes int64
-	Err         string // what went wrong, for people
-	Started     time.Time
+	Err         string    // what went wrong, for people
+	Started     time.Time // of the last attempt
 	Duration    time.Duration
+	// Retry: the job did not reach the device (rdclient.Unreached), so Run
+	// may try again (Options.Retry).
+	Retry bool
+	// Attempts counts the times the device was tried (Run sets it).
+	Attempts int
 }
 
-// Fail is the Result for an error (status from rdclient.Classify).
+// Fail is the Result for an error (status from rdclient.Classify; Retry
+// from rdclient.Unreached).
 func Fail(err error) Result {
-	return Result{Status: rdclient.Classify(err), Err: err.Error()}
+	return Result{Status: rdclient.Classify(err), Err: err.Error(), Retry: rdclient.Unreached(err)}
 }
 
 // Job works on one device. Run fills in ID, Alias, Started and Duration.
@@ -104,19 +117,37 @@ func Run(ctx context.Context, c *rdclient.Client, ts []*rdclient.Target, online 
 		online, _ = c.Online(ctx, ts) // unknown on error: dial and see
 	}
 
+	if o.RetryDelay <= 0 {
+		o.RetryDelay = 10 * time.Second
+	}
+
 	var mu sync.Mutex
 	failed := 0
 	stopped := false
+	attempts := make([]int, len(ts))
+	pending := map[int]bool{} // results held back for another try
 	isStopped := func() bool {
 		mu.Lock()
 		defer mu.Unlock()
 		return stopped || ctx.Err() != nil
 	}
+	// settle makes results[i] final; mu is held.
+	settle := func(i int) Result {
+		delete(pending, i)
+		r := results[i]
+		if o.Failed(r) {
+			failed++
+			if o.StopOnFail > 0 && float64(failed)*100 > o.StopOnFail*float64(len(ts)) {
+				stopped = true
+			}
+		}
+		return r
+	}
 	runOne := func(i int) {
 		t := ts[i]
 		if o.Limiter != nil {
 			if err := o.Limiter.Acquire(ctx); err != nil {
-				return // not started
+				return // not started (or the earlier result stays)
 			}
 			defer o.Limiter.Release()
 		}
@@ -125,32 +156,34 @@ func Run(ctx context.Context, c *rdclient.Client, ts []*rdclient.Target, online 
 		}
 		start := time.Now()
 		var r Result
-		if on, ok := online[t.ID]; ok && !on {
-			r = Result{Status: rdclient.StatusOffline, Err: "the device is offline"}
+		if on, ok := online[t.ID]; ok && !on && attempts[i] == 0 {
+			// Known offline: not dialled; a retry dials.
+			r = Result{Status: rdclient.StatusOffline, Err: "the device is offline", Retry: true}
 		} else {
 			r = job(ctx, t)
 			if ctx.Err() != nil && r.Status != rdclient.StatusOK && r.Status != rdclient.StatusExitNonzero {
 				r.Status = rdclient.StatusCancelled
 			}
 		}
-		r.ID, r.Alias, r.Started, r.Duration = t.ID, t.Alias, start, time.Since(start)
 		mu.Lock()
+		attempts[i]++
+		r.ID, r.Alias, r.Started, r.Duration, r.Attempts = t.ID, t.Alias, start, time.Since(start), attempts[i]
 		results[i] = r
-		if o.Failed(r) {
-			failed++
-			if o.StopOnFail > 0 && float64(failed)*100 > o.StopOnFail*float64(len(ts)) {
-				stopped = true
-			}
+		if r.Retry && r.Status != rdclient.StatusOK && attempts[i] <= o.Retry && !stopped && ctx.Err() == nil {
+			pending[i] = true
+			mu.Unlock()
+			return
 		}
+		r = settle(i)
 		mu.Unlock()
 		if onResult != nil {
 			onResult(i, r)
 		}
 	}
-	work := func(from, to int) {
+	work := func(idx []int) {
 		next := make(chan int)
 		var wg sync.WaitGroup
-		for range min(o.Parallel, to-from) {
+		for range min(o.Parallel, len(idx)) {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
@@ -159,15 +192,63 @@ func Run(ctx context.Context, c *rdclient.Client, ts []*rdclient.Target, online 
 				}
 			}()
 		}
-		for i := from; i < to && !isStopped(); i++ {
+		for _, i := range idx {
+			if isStopped() {
+				break
+			}
 			next <- i
 		}
 		close(next)
 		wg.Wait()
 	}
+	// pass works on idx, then retries the unreached ones in rounds.
+	pass := func(idx []int) {
+		work(idx)
+		for {
+			mu.Lock()
+			var again []int
+			for _, i := range idx {
+				if pending[i] {
+					again = append(again, i)
+				}
+			}
+			mu.Unlock()
+			if len(again) == 0 {
+				return
+			}
+			if !isStopped() {
+				timer := time.NewTimer(o.RetryDelay)
+				select {
+				case <-timer.C:
+				case <-ctx.Done():
+				}
+				timer.Stop()
+			}
+			if isStopped() {
+				// No more tries: the last results stand.
+				for _, i := range again {
+					mu.Lock()
+					r := settle(i)
+					mu.Unlock()
+					if onResult != nil {
+						onResult(i, r)
+					}
+				}
+				return
+			}
+			work(again)
+		}
+	}
+	span := func(from, to int) []int {
+		idx := make([]int, 0, to-from)
+		for i := from; i < to; i++ {
+			idx = append(idx, i)
+		}
+		return idx
+	}
 	n := min(max(o.Canary, 0), len(ts))
 	if n > 0 {
-		work(0, n)
+		pass(span(0, n))
 		mu.Lock()
 		ok := failed == 0
 		mu.Unlock()
@@ -175,7 +256,7 @@ func Run(ctx context.Context, c *rdclient.Client, ts []*rdclient.Target, online 
 			return results
 		}
 	}
-	work(n, len(ts))
+	pass(span(n, len(ts)))
 	return results
 }
 

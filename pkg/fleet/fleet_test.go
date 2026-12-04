@@ -127,3 +127,55 @@ func TestLimiter(t *testing.T) {
 		t.Fatalf("peak %d jobs, want 2", peak.Load())
 	}
 }
+
+func TestRunRetry(t *testing.T) {
+	var mu sync.Mutex
+	tries := map[string]int{}
+	// 100 is reached on its third try, 101 never, 102 fails for good
+	// (a command that ran), 103 succeeds at once; 104 is known offline and
+	// comes online.
+	job := func(ctx context.Context, tg *rdclient.Target) Result {
+		mu.Lock()
+		tries[tg.ID]++
+		n := tries[tg.ID]
+		mu.Unlock()
+		switch {
+		case tg.ID == "100" && n < 3, tg.ID == "101":
+			return Result{Status: rdclient.StatusTimeout, Err: "no answer", Retry: true}
+		case tg.ID == "102":
+			return Result{Status: rdclient.StatusExitNonzero}
+		}
+		return Result{Status: rdclient.StatusOK}
+	}
+	var calls atomic.Int32
+	rs := Run(context.Background(), nil, targets(5), map[string]bool{"104": false},
+		Options{Retry: 2, RetryDelay: time.Millisecond, Parallel: 2}, job,
+		func(i int, r Result) { calls.Add(1) })
+	if got := statuses(rs); got != "ok ti ex ok ok " || calls.Load() != 5 {
+		t.Fatalf("statuses %s, %d callbacks", got, calls.Load())
+	}
+	if rs[0].Attempts != 3 || rs[1].Attempts != 3 || rs[2].Attempts != 1 || rs[4].Attempts != 2 || tries["104"] != 1 {
+		t.Fatalf("attempts %d %d %d %d, 104 dialled %d times", rs[0].Attempts, rs[1].Attempts, rs[2].Attempts, rs[4].Attempts, tries["104"])
+	}
+	// Without Retry nothing is repeated.
+	rs = Run(context.Background(), nil, targets(2), map[string]bool{}, Options{}, job, nil)
+	if rs[1].Attempts != 1 || rs[1].Status != rdclient.StatusTimeout {
+		t.Fatalf("no retry: %+v", rs[1])
+	}
+	// A cancelled run gives up waiting and keeps the last result.
+	ctx, cancel := context.WithCancel(context.Background())
+	calls.Store(0)
+	go func() { time.Sleep(50 * time.Millisecond); cancel() }()
+	start := time.Now()
+	rs = Run(ctx, nil, targets(2)[1:], map[string]bool{}, Options{Retry: 5, RetryDelay: time.Hour}, job,
+		func(i int, r Result) { calls.Add(1) })
+	if time.Since(start) > 10*time.Second || rs[0].Status != rdclient.StatusTimeout || calls.Load() != 1 {
+		t.Fatalf("cancelled retry: %+v, %d callbacks", rs[0], calls.Load())
+	}
+	// A device waiting for a retry is not yet a failure; once the run
+	// stops, it is not tried again.
+	rs = Run(context.Background(), nil, targets(3)[1:], map[string]bool{}, Options{Parallel: 1, StopOnFail: 0.001, Retry: 1, RetryDelay: time.Millisecond}, job, nil)
+	if got := statuses(rs); got != "ti ex " || rs[0].Attempts != 1 {
+		t.Fatalf("stop after retries: %s, %d attempts", got, rs[0].Attempts)
+	}
+}

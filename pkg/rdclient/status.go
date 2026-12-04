@@ -47,6 +47,35 @@ func (s Status) Severity() int {
 	return 3
 }
 
+// unreached marks a Dial error that came before anything reached the
+// device: offline, a timeout or a network failure while connecting.
+type unreached struct{ err error }
+
+func (u *unreached) Error() string { return u.err.Error() }
+func (u *unreached) Unwrap() error { return u.err }
+
+// markUnreached wraps a Dial error that left the device untouched.
+func markUnreached(err error) error {
+	var pe *peer.Error
+	if errors.As(err, &pe) && pe.Code == peer.CodeApprovalTimeout {
+		return err // a person was asked: asking again is not a quiet retry
+	}
+	switch Classify(err) {
+	case StatusOffline, StatusTimeout, StatusConnectError:
+		return &unreached{err}
+	}
+	return err
+}
+
+// Unreached reports whether err says the device was never reached (offline,
+// a timeout or a network failure while connecting or logging in), so that
+// nothing ran on it and trying again later is safe. A wrong password, a
+// refusal or a command that failed is not unreached.
+func Unreached(err error) bool {
+	var u *unreached
+	return errors.As(err, &u)
+}
+
 // Classify maps an error from Dial or a session to a Status (nil: ok).
 func Classify(err error) Status {
 	if err == nil {
