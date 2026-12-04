@@ -5,7 +5,7 @@ they are 0.x, a minor version may change the Go API of `pkg/`.
 
 [semantic versioning]: https://semver.org
 
-## Unreleased
+## 0.1.1 - 2026-12-04
 
 ### Command line
 

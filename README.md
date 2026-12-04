@@ -434,7 +434,7 @@ other programs (rdmcp uses them to manage a fleet):
   transfer, port forwarding over a connection.
 - `pkg/testpeer`: a fake hbbs, hbbr and device in one process, for tests.
 
-Versions are tagged (`go get github.com/bropines/rdcli@v0.1.0`); while they
+Versions are tagged (`go get github.com/bropines/rdcli@v0.1.1`); while they
 are 0.x the API may still change between minor versions, and
 [CHANGELOG.md](CHANGELOG.md) says what changed.
 
