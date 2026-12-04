@@ -273,3 +273,71 @@ func TestFleetRetryAndRerun(t *testing.T) {
 		t.Fatalf("not a report: code %d", code)
 	}
 }
+
+func TestFleetCommandsPerOSAndScripts(t *testing.T) {
+	startFleet(t)
+	// The fake devices are Linux: --posix wins over -c.
+	out, errOut, code := runCLI(t, "shell", "-q", "-t", "alpha", "--posix", "echo px", "-c", "echo def")
+	if code != 0 || out != "[alpha] px\n" {
+		t.Fatalf("code %d, out %q, err %q", code, out, errOut)
+	}
+	out, _, code = runCLI(t, "shell", "--json", "-t", "alpha", "--windows", "echo w")
+	rs := ndjson(t, out)
+	if code != exitFleetUnreachable || rs["alpha"]["status"] != "unsupported" || !strings.Contains(rs["alpha"]["error"].(string), "--posix") {
+		t.Fatalf("code %d, out %q", code, out)
+	}
+	// A script file with Windows line ends.
+	script := filepath.Join(t.TempDir(), "s.sh")
+	os.WriteFile(script, []byte("\xef\xbb\xbfecho one two\r\n"), 0o644) // the fake shell runs one line
+	out, errOut, code = runCLI(t, "shell", "-q", "-t", "alpha", "--script", script)
+	if code != 0 || out != "[alpha] one two\n" {
+		t.Fatalf("script: code %d, out %q, err %q", code, out, errOut)
+	}
+	for _, args := range [][]string{
+		{"shell", "-t", "alpha", "-c", "x", "--script", script},   // both
+		{"shell", testDevice, "--windows", "x"},                   // per OS, one device
+		{"shell", "-t", "alpha", "--script", script + ".missing"}, // no file: exit 1
+		{"shell", "-T", "-", "--script", "-"},                     // stdin twice
+		{"shell", "-t", "alpha", "--out-dir", t.TempDir(), "--group-output", "-c", "x"},
+	} {
+		want := 2
+		if strings.HasSuffix(args[len(args)-1], ".missing") {
+			want = 1
+		}
+		if _, _, code = runCLI(t, args...); code != want {
+			t.Fatalf("%v: code %d, want %d", args, code, want)
+		}
+	}
+}
+
+func TestFleetOutDir(t *testing.T) {
+	startFleet(t)
+	dir := filepath.Join(t.TempDir(), "out")
+	out, errOut, code := runCLI(t, "shell", "-t", "alpha", "-t", "beta", "-t", "delta", "--out-dir", dir, "-c", "echo out")
+	if code != exitFleetUnreachable || strings.Contains(out, "[alpha] out") || !strings.Contains(out, "[delta] rdcli: the device is offline") ||
+		!strings.Contains(errOut, "summary.ndjson in "+dir) {
+		t.Fatalf("code %d, out %q, err %q", code, out, errOut)
+	}
+	for _, name := range []string{"alpha", "beta"} {
+		if b, err := os.ReadFile(filepath.Join(dir, name+".txt")); err != nil || string(b) != "out\n" {
+			t.Fatalf("%s: %q %v", name, b, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "delta.txt")); err == nil {
+		t.Fatal("a file for the offline device")
+	}
+	b, _ := os.ReadFile(filepath.Join(dir, "summary.ndjson"))
+	rs := ndjson(t, string(b))
+	if len(rs) != 3 || rs["alpha"]["output"] != nil || rs["alpha"]["output_file"] != filepath.Join(dir, "alpha.txt") || rs["delta"]["status"] != "offline" {
+		t.Fatalf("summary %s", b)
+	}
+	// --json with --out-dir: the output stays in the files.
+	out, _, _ = runCLI(t, "shell", "--json", "-t", "alpha", "--out-dir", filepath.Join(dir, "json"), "-c", "echo again")
+	if rs = ndjson(t, out); rs["alpha"]["output"] != nil || rs["alpha"]["output_file"] == nil {
+		t.Fatalf("json %q", out)
+	}
+	// The summary can be fed to --rerun.
+	if out, _, code = runCLI(t, "shell", "-q", "--rerun", filepath.Join(dir, "summary.ndjson"), "-c", "echo x"); code != exitFleetUnreachable || !strings.Contains(out, "[delta]") || strings.Contains(out, "alpha") {
+		t.Fatalf("rerun from summary: code %d, out %q", code, out)
+	}
+}

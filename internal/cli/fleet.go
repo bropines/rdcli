@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strconv"
@@ -47,6 +48,7 @@ type fleetFlags struct {
 	stopOnFail     string
 	json           bool
 	groupOutput    bool
+	outDir         string
 	retry          int
 	retryDelay     time.Duration
 	rerun          string
@@ -63,6 +65,7 @@ func (ff *fleetFlags) register(fs *flag.FlagSet, timeoutHelp string) {
 	fs.StringVar(&ff.stopOnFail, "stop-on-fail", "", "with -t/-T: start no more devices once this share has failed (like 20%)")
 	fs.BoolVar(&ff.json, "json", false, "with -t/-T: print one JSON object per device (NDJSON) instead of text")
 	fs.BoolVar(&ff.groupOutput, "group-output", false, "with -t/-T: print identical output once, with the devices that gave it")
+	fs.StringVar(&ff.outDir, "out-dir", "", "with -t/-T: write each device's whole output to DIR/<device>.txt and the report to DIR/summary.ndjson; only the summary is printed")
 	fs.IntVar(&ff.retry, "retry", 0, "with -t/-T: try devices that could not be reached (offline, timed out, network) again, up to N times; a command that ran is never repeated")
 	fs.DurationVar(&ff.retryDelay, "retry-delay", 10*time.Second, "with --retry: wait between rounds of retries")
 	fs.StringVar(&ff.rerun, "rerun", "", "run on the devices a previous --json report (a file, - for stdin) left undone: not_started, offline, timeout, connect_error, cancelled")
@@ -89,6 +92,8 @@ type fleetResult struct {
 	Duration float64         `json:"duration_s"`
 	// Truncated: the output was cut to --max-output.
 	Truncated bool `json:"truncated,omitempty"`
+	// OutputFile: --out-dir holds the output there (not in Output).
+	OutputFile string `json:"output_file,omitempty"`
 	// Attempts: the device was tried this many times (--retry; shown when
 	// more than one).
 	Attempts int `json:"attempts,omitempty"`
@@ -389,13 +394,22 @@ func (ff *fleetFlags) run(ctx context.Context, cf *connFlags, devs []*fleetDevic
 			online[d.t.ID] = *d.sel.Online
 		}
 	}
+	files, err := ff.outFiles(devs)
+	if err != nil {
+		return err
+	}
 	out := &fleetOutput{ff: ff}
 	rs := fleet.Run(ctx, nil, ts, online, o,
 		func(ctx context.Context, t *rdclient.Target) fleet.Result { return job(ctx, devs[index[t]]) },
-		func(i int, r fleet.Result) { out.device(toFleetResult(devs[i], r)) })
+		func(i int, r fleet.Result) {
+			fr := toFleetResult(devs[i], r)
+			fr.OutputFile = files[i]
+			out.device(cf, fr)
+		})
 	results := make([]fleetResult, len(rs))
 	for i, r := range rs {
 		results[i] = toFleetResult(devs[i], r)
+		results[i].OutputFile = files[i]
 	}
 	if left := fleet.NotStarted(rs); left > 0 && ctx.Err() == nil {
 		canaryFailed := false
@@ -426,7 +440,15 @@ type fleetOutput struct {
 	mu sync.Mutex
 }
 
-func (o *fleetOutput) device(r fleetResult) {
+func (o *fleetOutput) device(cf *connFlags, r fleetResult) {
+	if r.OutputFile != "" && (r.Output != "" || r.Status == rdclient.StatusOK || r.Status == rdclient.StatusExitNonzero) {
+		if err := os.WriteFile(r.OutputFile, []byte(r.Output), 0o644); err != nil {
+			cf.logf("%s: %v", r.name, err)
+		}
+	}
+	if r.OutputFile != "" {
+		r.Output = "" // in the file, not on the terminal
+	}
 	if o.ff.groupOutput && !o.ff.json {
 		return
 	}
@@ -438,6 +460,9 @@ func (o *fleetOutput) device(r fleetResult) {
 	if o.ff.json {
 		b, _ := json.Marshal(r)
 		fleetStdout.Write(append(b, '\n'))
+		return
+	}
+	if r.OutputFile != "" && r.Error == "" {
 		return
 	}
 	prefix := "[" + term.Sanitize(r.name) + "] "
@@ -466,7 +491,14 @@ func (o *fleetOutput) finish(cf *connFlags, results []fleetResult) error {
 			shown = append(shown, r)
 		}
 	}
-	if o.ff.groupOutput && !o.ff.json {
+	if o.ff.outDir != "" {
+		if err := writeSummary(filepath.Join(o.ff.outDir, "summary.ndjson"), shown); err != nil {
+			return err
+		}
+		if !cf.quiet {
+			fmt.Fprintf(fleetStderr, "outputs and summary.ndjson in %s\n", o.ff.outDir)
+		}
+	} else if o.ff.groupOutput && !o.ff.json {
 		printGroups(shown)
 	}
 	if !o.ff.json && !cf.quiet {
@@ -644,4 +676,45 @@ func readRerun(path string) ([]string, error) {
 		return nil, usagef("--rerun %s: no device results in it (it takes the output of --json)", path)
 	}
 	return ids, nil
+}
+
+// outFiles makes --out-dir and names a file in it for each device (nil
+// without --out-dir).
+func (ff *fleetFlags) outFiles(devs []*fleetDevice) ([]string, error) {
+	files := make([]string, len(devs))
+	if ff.outDir == "" {
+		return files, nil
+	}
+	if ff.groupOutput {
+		return nil, usagef("--out-dir and --group-output exclude each other")
+	}
+	if st, err := os.Stat(ff.outDir); err == nil && !st.IsDir() {
+		return nil, usagef("--out-dir %s is a file", ff.outDir)
+	}
+	if err := os.MkdirAll(ff.outDir, 0o755); err != nil {
+		return nil, err
+	}
+	used := map[string]bool{"summary": true}
+	for i, d := range devs {
+		name := localName(d.name())
+		if used[strings.ToLower(name)] {
+			name = localName(d.name() + "-" + d.t.ID)
+		}
+		used[strings.ToLower(name)] = true
+		files[i] = filepath.Join(ff.outDir, name+".txt")
+	}
+	return files, nil
+}
+
+// writeSummary writes the results without their output, one JSON object
+// per line.
+func writeSummary(path string, rs []fleetResult) error {
+	var b strings.Builder
+	for _, r := range rs {
+		r.Output = ""
+		j, _ := json.Marshal(r)
+		b.Write(j)
+		b.WriteByte('\n')
+	}
+	return os.WriteFile(path, []byte(b.String()), 0o644)
 }

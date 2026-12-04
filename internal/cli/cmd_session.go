@@ -20,26 +20,44 @@ func init() {
 }
 
 func runShell(ctx context.Context, args []string) error {
-	fs := newFlagSet("shell", "<device> [flags]   |   -t SELECTOR... -c COMMAND [flags]")
+	fs := newFlagSet("shell", "<device> [flags]   |   -t SELECTOR... -c COMMAND | --script FILE | --windows CMD --posix CMD [flags]")
 	var cf connFlags
 	cf.register(fs, false)
 	persistent := fs.Bool("persistent", false, "keep the shell running on the device after disconnecting (reattach with --service)")
 	service := fs.String("service", "", "reattach to a persistent shell by its service id")
-	command := fs.String("c", "", "run this command in the shell, print its output and exit with its status")
+	var cmds commandFlags
+	cmds.register(fs)
 	raw := fs.Bool("raw", false, "with -c: type the command as is (output includes prompts and echo; for non-POSIX shells)")
 	osUser := fs.String("os-user", "", "Windows: run the shell as this administrator account of the device (asks for its password)")
 	escape := fs.String("e", "~", `escape character at the start of a line ("none" disables)`)
 	var ff fleetFlags
 	ff.register(fs, "time limit for the command on each device (default 60s)")
+	var maxOut byteSize
+	fs.Var(&maxOut, "max-output", "with -t/-T: output kept per device, start and end (default 256K; 16M with --out-dir)")
 	pos, err := parseFlags(fs, args)
 	if err != nil {
+		return err
+	}
+	if n := countStdin(ff.file, ff.rerun, cmds.script, cmds.windowsScript, cmds.posixScript); n > 1 {
+		return usagef("only one of -T, --rerun and the --script options can read stdin (-)")
+	}
+	if err := cmds.resolve(); err != nil {
 		return err
 	}
 	if ff.active() {
 		if len(pos) != 0 {
 			return usagef("with -t/-T, name no device: -t picks them")
 		}
-		return fleetExec(ctx, &cf, &ff, *command, *raw, 256<<10)
+		if maxOut <= 0 {
+			maxOut = 256 << 10
+			if ff.outDir != "" {
+				maxOut = 16 << 20
+			}
+		}
+		return fleetExec(ctx, &cf, &ff, &cmds, *raw, int(maxOut))
+	}
+	if cmds.perOS() {
+		return usagef("--windows and --posix pick a command per device and go with -t/-T; for one device use -c or --script")
 	}
 	if len(pos) != 1 {
 		fs.Usage()
@@ -52,7 +70,7 @@ func runShell(ctx context.Context, args []string) error {
 	if err := t.secrets(ctx); err != nil {
 		return err
 	}
-	opts := term.ShellOptions{Persistent: *persistent, ServiceID: *service, Command: *command, RawCommand: *raw}
+	opts := term.ShellOptions{Persistent: *persistent, ServiceID: *service, Command: cmds.def, RawCommand: *raw}
 	switch {
 	case *escape == "none":
 		opts.Escape = -1

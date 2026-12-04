@@ -414,9 +414,19 @@ func (sh *Shell) Running() bool {
 func (sh *Shell) commandInput(n int, cmd string) string {
 	b64 := base64.StdEncoding.EncodeToString([]byte(cmd))
 	if sh.kind == ShellPowerShell {
+		run := "Invoke-Expression $__rdcli_c | Out-Host"
+		if psExit.MatchString(cmd) {
+			// exit would end this shell; in a dot-sourced script file it
+			// ends only the script and sets $LASTEXITCODE, and variables
+			// stay. Where scripts may not run (execution policy), as before.
+			run = "$__rdcli_f=Join-Path ([IO.Path]::GetTempPath()) ('rdcli-'+[guid]::NewGuid().ToString('N')+'.ps1'); " +
+				"[IO.File]::WriteAllText($__rdcli_f, $__rdcli_c, (New-Object Text.UTF8Encoding $true)); " +
+				"try { . $__rdcli_f | Out-Host } catch [System.Management.Automation.PSSecurityException] { $Error.RemoveAt(0); Invoke-Expression $__rdcli_c | Out-Host } " +
+				"finally { Remove-Item -LiteralPath $__rdcli_f -Force -ErrorAction SilentlyContinue }"
+		}
 		return fmt.Sprintf(" $__rdcli_c=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('%s')); "+
 			"$__rdcli_e=$Error[0]; $global:LASTEXITCODE=0; $__rdcli_rc=0; Write-Host ('<<RDCLI'+':B%d>>'); "+
-			"try { Invoke-Expression $__rdcli_c | Out-Host; "+
+			"try { "+run+"; "+
 			"if ($Error.Count -and -not [object]::ReferenceEquals($Error[0], $__rdcli_e)) { $__rdcli_rc=1 }; "+
 			"if ($LASTEXITCODE) { $__rdcli_rc=$LASTEXITCODE } } "+
 			"catch { $_ | Out-Host; $__rdcli_rc=1 }; "+
@@ -721,3 +731,7 @@ func (t *Terminals) Run(ctx context.Context, o ExecOptions) (ExecResult, error) 
 	return ExecResult{Output: res.Output, Truncated: res.Truncated, OutputBytes: int64(len(res.Output)),
 		ExitCode: res.ExitCode, ExitKnown: !res.Running && err == nil, TimedOut: res.Running}, err
 }
+
+// psExit finds the exit keyword in a PowerShell command (a mention in a
+// string matches too, which only costs a temporary file).
+var psExit = regexp.MustCompile(`(?i)(^|[^\w$-])exit($|[^\w-])`)

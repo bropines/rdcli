@@ -35,9 +35,9 @@ func requireGuess(d *fleetDevice, cp caps.Capability) error {
 }
 
 // fleetExec runs a command on each device (rdcli shell -t ... -c).
-func fleetExec(ctx context.Context, cf *connFlags, ff *fleetFlags, command string, raw bool, maxOutput int) error {
-	if command == "" {
-		return usagef("with -t/-T, shell needs -c COMMAND (an interactive shell is for one device)")
+func fleetExec(ctx context.Context, cf *connFlags, ff *fleetFlags, cmds *commandFlags, raw bool, maxOutput int) error {
+	if !cmds.any() {
+		return usagef("with -t/-T, shell needs -c COMMAND, --script FILE or --windows/--posix (an interactive shell is for one device)")
 	}
 	if ff.timeout <= 0 {
 		ff.timeout = 60 * time.Second
@@ -50,6 +50,9 @@ func fleetExec(ctx context.Context, cf *connFlags, ff *fleetFlags, command strin
 		if err := requireGuess(d, caps.Terminal); err != nil {
 			return failResult(err)
 		}
+		if d.sel.Platform != "" && cmds.forOS(caps.ParseOS(d.sel.Platform)) == "" {
+			return fleet.Result{Status: rdclient.StatusUnsupported, Err: cmds.missingFor(caps.ParseOS(d.sel.Platform))}
+		}
 		terms, err := d.t.client.Terminals(ctx, d.t.Target)
 		if err != nil {
 			return failResult(err)
@@ -57,6 +60,11 @@ func fleetExec(ctx context.Context, cf *connFlags, ff *fleetFlags, command strin
 		defer terms.Close()
 		if err := caps.FromPeerInfo(terms.PeerInfo(), pb.ConnType_TERMINAL).Require(caps.Terminal); err != nil {
 			return failResult(err)
+		}
+		osFamily := caps.ParseOS(terms.PeerInfo().GetPlatform())
+		command := cmds.forOS(osFamily)
+		if command == "" {
+			return fleet.Result{Status: rdclient.StatusUnsupported, Err: cmds.missingFor(osFamily)}
 		}
 		ectx, cancel := context.WithTimeout(ctx, ff.timeout)
 		defer cancel()

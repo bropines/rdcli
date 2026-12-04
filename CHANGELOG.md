@@ -5,6 +5,25 @@ they are 0.x, a minor version may change the Go API of `pkg/`.
 
 [semantic versioning]: https://semver.org
 
+## Unreleased
+
+### Command line
+
+- Mixed fleets: `rdcli shell -t ... --windows CMD --posix CMD` runs a
+  different command on Windows and on Linux/macOS devices, each instead of
+  `-c`. `--script FILE` (also for one device), `--script-windows FILE` and
+  `--script-posix FILE` read the command from a file.
+- `--out-dir DIR`: each device's whole output in `DIR/<device>.txt`, the
+  report in `DIR/summary.ndjson`; only the summary is printed.
+  `--max-output` sets the output kept per device.
+
+### Fixed
+
+- Windows devices: a command with `exit` (`exit 5`, a script ending in
+  `exit`) ended rdcli's PowerShell, so the command seemed to hang until the
+  time limit. It now ends only the command, with its exit code; variables
+  set before it stay in a shell session (rdcli mcp `shell_exec`).
+
 ## 0.1.0 - 2026-12-04
 
 The first tagged release.

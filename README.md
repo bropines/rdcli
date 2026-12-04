@@ -81,6 +81,7 @@ rdcli logout
 rdcli shell 123456789
 rdcli shell office-pc          # an alias from the config
 rdcli shell 123456789 -c 'uptime'          # run one command, then exit
+rdcli shell 123456789 --script deploy.sh   # the same with a script file
 echo 'df -h; exit' | rdcli shell 123456789 # non-interactive
 ```
 
@@ -191,6 +192,8 @@ rdcli shell -t office-pc -t 987654321 -c 'uptime'
 rdcli shell -t 'tag:office os:windows' -c 'ipconfig' --skip-offline
 rdcli shell -T kiosks.txt -c 'df -h /' --parallel 20 --group-output
 rdcli shell -t 'tag:kiosk' -c 'apt-get -y upgrade' --canary 2 --stop-on-fail 10%
+rdcli shell -t 'tag:office' --windows 'Get-HotFix | Select -Last 3' --posix 'uptime'
+rdcli shell -t all --script-windows check.ps1 --script-posix check.sh --out-dir ./report
 rdcli ls -t 'tag:office' :Desktop
 rdcli cp -t 'tag:kiosk' ./config.toml :/etc/kiosk/    # to each device
 rdcli cp -t 'tag:kiosk' :/var/log/kiosk.log ./logs    # into ./logs/<device>/
@@ -213,6 +216,16 @@ rdcli shell --rerun run.ndjson -c 'gpupdate /force'   # only those left undone
 - `--canary N` runs on the first N devices first and goes on only if they all
   succeeded; `--stop-on-fail 20%` starts no more devices once that share has
   failed.
+- A mixed fleet: `--windows CMD` runs on Windows devices (in PowerShell) and
+  `--posix CMD` on Linux and macOS, each instead of `-c`; `--script FILE`,
+  `--script-windows FILE` and `--script-posix FILE` read the command from a
+  file (several lines; Windows line ends are fine). A device without a
+  command for its system is reported `unsupported`; pick devices with
+  `-t os:windows` to leave the others out.
+- `--out-dir DIR` writes each device's whole output to `DIR/<device>.txt` and
+  the report to `DIR/summary.ndjson` (which `--rerun` takes); only the summary
+  is printed. `--max-output` bounds what is kept per device (256K, or 16M
+  with `--out-dir`).
 - `--retry N` tries devices that were not reached (offline, a timeout or a
   network failure while connecting) again, up to N times, in rounds after
   the others, `--retry-delay 10s` apart; a command that ran is never
