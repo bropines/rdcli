@@ -454,6 +454,9 @@ projects, byte-compatible with RustDesk); regenerate with
 
 AGPL-3.0, see [LICENSE](LICENSE) and [NOTICE](NOTICE).
 
+For commercial, proprietary, or closed-source SaaS licensing, please contact
+bropines@gmail.com.
+
 RustDesk is a trademark of its respective owners (Purslane Ltd.). rdcli is an
 independent client that speaks the RustDesk network protocol; it is not
 affiliated with or endorsed by RustDesk or Purslane Ltd. No RustDesk source
