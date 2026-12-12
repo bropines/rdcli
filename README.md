@@ -182,12 +182,14 @@ of the devices below.
 
 ## Many devices at once
 
-`shell -c`, `ls`, `cp` and `screenshot` run on several devices when `-t` (a selector) or
+`shell -c`, `ls`, `cp`, `screenshot` and `inventory` run on several devices when `-t` (a selector) or
 `-T` (a file of IDs and aliases) picks them; `rdcli online` shows which are
 up.
 
 ```sh
 rdcli online                                    # every known device: online or not
+rdcli inventory                                 # OS, hostname, uptime, CPU, memory, disk free
+rdcli inventory -t 'tag:office' --skip-offline --json > inventory.ndjson
 rdcli shell -t office-pc -t 987654321 -c 'uptime'
 rdcli shell -t 'tag:office os:windows' -c 'ipconfig' --skip-offline
 rdcli shell -T kiosks.txt -c 'df -h /' --parallel 20 --group-output

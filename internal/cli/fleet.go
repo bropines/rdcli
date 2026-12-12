@@ -606,7 +606,7 @@ func failResult(err error) fleet.Result {
 }
 
 // selectHelp is "rdcli help select".
-const selectHelp = `Picking devices with -t (shell -c, ls, cp, screenshot, online)
+const selectHelp = `Picking devices with -t (shell -c, ls, cp, screenshot, inventory, online)
 
   -t 123456789 -t office-pc      IDs and aliases (-t repeats)
   -t 123456789,987654321         the same, in one selector
