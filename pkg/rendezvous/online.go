@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"strconv"
 	"strings"
 	"time"
 
@@ -19,6 +20,14 @@ const OnlineBatch = 5000
 // its timeout, ~30 s), with one OnlineRequest per OnlineBatch IDs; hbbs
 // answers with a bitmap. The server key is checked as when connecting; no
 // access token is sent. timeout bounds each batch (default 10 s).
+//
+// The open-source hbbs runs no key exchange and answers OnlineRequest only
+// on its NAT-test port (the rendezvous port minus one, 21115 with defaults),
+// as a single plaintext framed message; its rendezvous port has no
+// OnlineRequest branch and drops the connection. So when the rendezvous
+// port sends no key exchange, the query goes to the NAT-test port instead.
+// A server that does secure the connection (Pro, the public servers) is
+// only ever queried over that secured connection.
 func QueryOnline(ctx context.Context, srv Server, ids []string, timeout time.Duration) (map[string]bool, error) {
 	if timeout <= 0 {
 		timeout = 10 * time.Second
@@ -43,6 +52,56 @@ func QueryOnline(ctx context.Context, srv Server, ids []string, timeout time.Dur
 	return out, nil
 }
 
+// natTestAddr returns the address of hbbs's NAT-test listener for the
+// given ID server: the same host, one port below the rendezvous port.
+func natTestAddr(idServer string) string {
+	host, portStr, err := net.SplitHostPort(idServer)
+	if err != nil {
+		return wire.WithPort(idServer, PortRendezvous-1)
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port <= 1 {
+		return idServer
+	}
+	return net.JoinHostPort(host, strconv.Itoa(port-1))
+}
+
+// queryOnlineNAT asks the open-source hbbs for the online states on its
+// NAT-test port: one plaintext OnlineRequest, one OnlineResponse, no key
+// exchange. It writes to out only on success.
+func queryOnlineNAT(ctx context.Context, srv Server, ids []string, timeout time.Duration, out map[string]bool) error {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	conn, err := wire.DialTCP(ctx, natTestAddr(srv.IDServer))
+	if err != nil {
+		return fail(CodeUnreachable, "cannot reach the ID server: %v", err)
+	}
+	defer conn.Close()
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	defer stop()
+	s := &secureConn{conn: conn}
+	if err := s.send(&pb.RendezvousMessage{Union: &pb.RendezvousMessage_OnlineRequest{OnlineRequest: &pb.OnlineRequest{
+		Id: "rdcli", Peers: ids,
+	}}}); err != nil {
+		return fail(CodeNetwork, "ID server connection failed: %v", err)
+	}
+	deadline, _ := ctx.Deadline()
+	for {
+		conn.SetReadDeadline(deadline)
+		in, err := s.recv()
+		if err != nil {
+			return fail(CodeNetwork, "ID server connection failed: %v", err)
+		}
+		if r := in.GetOnlineResponse(); r != nil {
+			states := r.GetStates()
+			for i, id := range ids {
+				out[id] = i/8 < len(states) && states[i/8]&(0x80>>(i%8)) != 0
+			}
+			return nil
+		}
+	}
+}
+
 func queryOnline(ctx context.Context, srv Server, ids []string, timeout time.Duration, out map[string]bool) error {
 	serverKey, err := crypto.ParseServerKey(srv.Key)
 	if err != nil {
@@ -61,6 +120,16 @@ func queryOnline(ctx context.Context, srv Server, ids []string, timeout time.Dur
 	if !wire.IsWS(srv.IDServer) {
 		if err := s.serverKeyExchange(serverKey, false); err != nil {
 			return err
+		}
+		if s.cipher == nil {
+			// No key exchange: an open-source hbbs, which answers
+			// OnlineRequest only on its NAT-test port. Cap the attempt
+			// so a silent NAT-test port still leaves time to ask this
+			// connection in the clear, as before, for keyless servers
+			// that do answer here.
+			if err := queryOnlineNAT(ctx, srv, ids, 3*time.Second, out); err == nil {
+				return nil
+			}
 		}
 	}
 	if err := s.send(&pb.RendezvousMessage{Union: &pb.RendezvousMessage_OnlineRequest{OnlineRequest: &pb.OnlineRequest{
